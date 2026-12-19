@@ -69,7 +69,9 @@ function start()
     install = isfile(ready) ? "" : "using Pkg; Pkg.instantiate(); touch(ARGS[2]); "
     code = install * "using MakieServerHost; MakieServerHost.main(ARGS[1])"
     cmd = `$(Base.julia_cmd()[1]) --project=$env --startup-file=no -e $code $path $ready`
-    proc = run(pipeline(detach(setenv(cmd, dir = homedir())); stdin = devnull, stdout = log, stderr = log); wait = false)
+    # The load path of the session, for example that of `Pkg.test`, may hide Pkg from the server.
+    cmd = addenv(setenv(cmd; dir = homedir()), "JULIA_LOAD_PATH" => "@:@stdlib")
+    proc = run(pipeline(detach(cmd); stdin = devnull, stdout = log, stderr = log); wait = false)
     while true
         io = try_connect(path)
         io === nothing || (close(io); return nothing)
