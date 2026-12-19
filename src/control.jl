@@ -1,0 +1,150 @@
+"Return the Unix socket path of the server; `MAKIESERVER_SOCKET` overrides it."
+socket_path() = get(ENV, "MAKIESERVER_SOCKET",
+    joinpath(private_directory(), "makieserver-$(VERSION.major).$(VERSION.minor).sock"))
+# Both sides deserialize what they read, so the socket is never in a directory of all users.
+private_directory() = get(() -> mkpath(joinpath(first(DEPOT_PATH), "makieserver")), ENV, "XDG_RUNTIME_DIR")
+
+try_connect(path) =
+    try
+        ispath(path) ? connect(path) : nothing
+    catch e
+        e isa Base.IOError || rethrow()
+        nothing
+    end
+
+hello(kind::Symbol) = (kind, getpid(), PROTOCOL, rand(UInt))
+
+function request(kind::Symbol)
+    io = try_connect(socket_path())
+    io === nothing && return nothing
+    try
+        send(io, hello(kind))
+        return receive(io)
+    finally
+        close(io)
+    end
+end
+
+# An installed package is read-only, so the server's environment is in the depot: one for each
+# Julia version and package location.
+function server_environment()
+    root = pkgdir(@__MODULE__)
+    env = joinpath(first(DEPOT_PATH), "makieserver", string("v", VERSION), string(hash(root); base = 16))
+    project = joinpath(env, "Project.toml")
+    isfile(project) && return env
+    uuid(dir) = TOML.parsefile(joinpath(dir, "Project.toml"))["uuid"]
+    server = joinpath(root, "server")
+    mkpath(env)
+    open(project, "w") do io
+        TOML.print(io, Dict(
+            "deps" => Dict("MakieServer" => uuid(root), "MakieServerHost" => uuid(server)),
+            "sources" => Dict("MakieServer" => Dict("path" => root), "MakieServerHost" => Dict("path" => server)),
+        ))
+    end
+    return env
+end
+
+"""
+    MakieServer.start()
+
+Start the server and wait until it is warm; return at once if it runs already. All Julia
+sessions of the user share one server. The first start installs and precompiles GLMakie and
+CairoMakie for the server, which takes some minutes.
+"""
+function start()
+    path = socket_path()
+    io = try_connect(path)
+    if io !== nothing
+        close(io)
+        return nothing
+    end
+    env = server_environment()
+    ready = joinpath(env, "ready")
+    log = path * ".log"
+    @info "Starting the Makie server; the first start after an installation or update takes some minutes" log
+    install = isfile(ready) ? "" : "using Pkg; Pkg.instantiate(); touch(ARGS[2]); "
+    code = install * "using MakieServerHost; MakieServerHost.main(ARGS[1])"
+    cmd = `$(Base.julia_cmd()[1]) --project=$env --startup-file=no -e $code $path $ready`
+    proc = run(pipeline(detach(setenv(cmd, dir = homedir())); stdin = devnull, stdout = log, stderr = log); wait = false)
+    while true
+        io = try_connect(path)
+        io === nothing || (close(io); return nothing)
+        process_exited(proc) && error("the Makie server did not start; see $log")
+        sleep(0.05)
+    end
+end
+
+"""
+    MakieServer.status()
+
+Return the state of the server as a named tuple, or `nothing` if no server runs.
+"""
+status() = request(:status)
+
+"""
+    MakieServer.stop()
+
+Stop the server. This closes the windows of every session.
+"""
+function stop()
+    request(:stop)
+    path = socket_path()
+    while (io = try_connect(path)) !== nothing
+        close(io)
+        sleep(0.05)
+    end
+    CONN[] = nothing
+    return nothing
+end
+
+"Stop the server and start it again."
+restart() = (stop(); start())
+
+# The stand-in module the user loaded decides the first back end; `activate!` changes it.
+function detect_backend()
+    for m in [Main; Base.loaded_modules_array()]
+        m === @__MODULE__() && continue
+        for b in (:CairoMakie, :GLMakie)
+            isdefined(m, b) && getfield(m, b) === getfield(@__MODULE__, b) && return b
+        end
+    end
+    return :GLMakie
+end
+
+function open_connection(path, backend::Symbol)
+    main = connect(path)
+    events = connect(path)
+    key = rand(UInt)
+    send(main, (:main, getpid(), PROTOCOL, key, backend))
+    send(events, (:events, getpid(), PROTOCOL, key))
+    reply = receive(main)
+    reply[1] === :ret || error(reply[2])
+    return Connection(main, events, ReentrantLock(), Dict(0 => conversion_hook), WeakKeyDict(), Dict(),
+        ReleaseQueue(), ReleaseQueue(), 0, nothing)
+end
+
+function connection()
+    c = CONN[]
+    c === nothing || return c
+    start()
+    c = CONN[] = open_connection(socket_path(), detect_backend())
+    errormonitor(@async event_loop(c))
+    return c
+end
+
+function (@main)(args)
+    cmd = isempty(args) ? "" : args[1]
+    if cmd == "start"
+        start()
+    elseif cmd == "stop"
+        stop()
+    elseif cmd == "restart"
+        restart()
+    elseif cmd != "status"
+        println("usage: julia -m MakieServer start|stop|restart|status")
+        return 1
+    end
+    s = status()
+    println(s === nothing ? "not running" : join(("$k: $v" for (k, v) in pairs(s)), "\n"))
+    return 0
+end
