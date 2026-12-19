@@ -13,7 +13,7 @@ Features include:
 - recipes, `convert_arguments` for your own types, and `Makie.SpecApi`
 - `plot(sol)` for SciML solutions, and the Makie extensions of other packages
 
-The package suits short scripts that are started many times; for one long REPL session, Makie itself is the simpler choice. It is experimental, and tested on Linux with Julia 1.13 and Makie 0.24.
+The package suits short scripts that are started many times; for one long REPL session, Makie itself is the simpler choice. It is experimental, and tested on Linux and Windows with Julia 1.13 and Makie 0.24.
 
 ## Installation
 

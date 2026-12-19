@@ -10,7 +10,7 @@ The package suits work in which short scripts are started many times. In one lon
 pkg> add https://github.com/EllissoideRotondo/MakieServer.jl
 ```
 
-The package is tested on Linux with Julia 1.13 and Makie 0.24. The first start of the server installs and precompiles GLMakie and CairoMakie in an environment of its own, which takes some minutes. The project of a script does not need Makie as a dependency.
+The package is tested on Linux and Windows with Julia 1.13 and Makie 0.24. The first start of the server installs and precompiles GLMakie and CairoMakie in an environment of its own, which takes some minutes. The project of a script does not need Makie as a dependency.
 
 ## Contents
 
