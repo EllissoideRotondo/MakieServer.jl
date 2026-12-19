@@ -15,6 +15,8 @@ Features include:
 
 The package suits short scripts that are started many times; for one long REPL session, Makie itself is the simpler choice. It is experimental, and tested on Linux and Windows with Julia 1.13 and Makie 0.24.
 
+Most of the code, tests and documentation was written by an AI assistant (Claude) under human direction, and has not had a full independent review.
+
 ## Installation
 
 ```julia
@@ -50,9 +52,9 @@ The table compares the time of a whole script, from the launch of Julia to its e
 
 | Script | GLMakie | MakieServer | Speedup |
 |:--|--:|--:|--:|
-| One line plot | 4.04 s | 0.34 s | 12x |
-| Lines, scatter, heat map, surface and `@lift` | 7.80 s | 0.78 s | 10x |
-| Five figures that the server has not drawn before | 33.7 s | 6.0 s | 5.6x |
+| One line plot | 4.19 s | 0.40 s | 10x |
+| Lines, scatter, heat map, surface and `@lift` | 8.00 s | 0.90 s | 8.9x |
+| Five figures that the server has not drawn before | 33.1 s | 6.2 s | 5.4x |
 
 Measured with Julia 1.13.4 and Makie 0.24.17 on Linux; the first two rows are medians of five runs, the third is a single run. The scripts and further results are in [bench](bench/README.md).
 
