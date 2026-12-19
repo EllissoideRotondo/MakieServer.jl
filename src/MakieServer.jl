@@ -5,6 +5,7 @@ Makie code. User functions (callbacks, `lift`, recipe bodies) run in the calling
 """
 module MakieServer
 
+using Colors: RGB, RGBA, @colorant_str
 using Contour: Contour
 using LaTeXStrings: LaTeXStrings, LaTeXString, latexstring, @L_str
 using Observables: Observables, Observable, AbstractObservable, on, off, onany
@@ -16,7 +17,7 @@ using TOML: TOML
 
 public start, stop, restart, status, release!, load_extension, GLMakie, CairoMakie
 
-const PROTOCOL = 4
+const PROTOCOL = 5
 
 include("names.jl")
 include("wire.jl")
@@ -30,6 +31,7 @@ const LOCAL = [
     :LaTeXString, :latexstring, :RGBf, :RGBAf, :Point, :Vec, :Point2, :Point3, :Point2f, :Point3f,
     :Point4f, :Point2d, :Point3d, :Vec2, :Vec3, :Vec4, :Vec2f, :Vec3f, :Vec4f, :Vec2d, :Vec3d,
     Symbol("@L_str"), Symbol("@lift"), Symbol("@recipe"), Symbol("@colorant_str"),
+    Symbol("@extract"), Symbol("@extractvalue"), Symbol("@get_attribute"),
     :Plot, :convert_arguments, :convert_single_argument, :plottype, :used_attributes, :conversion_trait,
     :expand_dimensions, :SpecApi, :automatic, :Automatic, :Observables, :ComputePipeline, first.(TRAITS)...,
 ]
@@ -60,11 +62,11 @@ module Makie
     const PlotSpec = MS.Spec
     const BlockSpec = MS.Spec
     const GridLayoutSpec = MS.Spec
-    Core.eval(@__MODULE__, Expr(:export, MS.EXPORTED..., MS.LOCAL_PLOTS...))
+    Core.eval(@__MODULE__, Expr(:export, :PlotSpec, MS.EXPORTED..., MS.LOCAL_PLOTS...))
 end
 
 for B in (:GLMakie, :CairoMakie)
-    names = [MakieServer.LOCAL; EXPORTED; first.(ENUMS); LOCAL_PLOTS]
+    names = [:PlotSpec; MakieServer.LOCAL; EXPORTED; first.(ENUMS); LOCAL_PLOTS]
     @eval @doc $("Stand-in for the module $B: the names of Makie, drawn in the server by $B.") module $B
         import ..Makie
         $(Expr(:import, Expr(:(:), Expr(:., :., :., :Makie), [Expr(:., n) for n in names]...)))
