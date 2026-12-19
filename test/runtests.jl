@@ -79,6 +79,7 @@ end
 
 try
     dir = mktempdir()
+    @test Makie.current_default_theme()[:GLMakie][:visible][]        # windows show unless the script hides them
     GLMakie.activate!(; visible = false)
     @testset "MakieServer" begin
         @testset "values and properties" begin
@@ -368,6 +369,8 @@ try
                 display(Figure(); keep = true)
                 @test MS.status().windows == n + 1
             end
+            # the other session's `visible = false` stays its own
+            other_session(() -> @test Makie.current_default_theme()[:GLMakie][:visible][])
             @test eventually(() -> MS.status().sessions == 1)
             @test MS.status().windows == n + 1
         end

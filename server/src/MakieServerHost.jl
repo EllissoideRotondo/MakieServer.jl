@@ -288,10 +288,22 @@ end
 
 # Session state
 
+# `Makie.fast_deepcopy` shares the nested attributes, so a change of a back end's settings
+# in one session would reach the others.
+copy_theme(x) = x
+copy_theme(x::Makie.Observable) = Makie.Observable{Any}(copy_theme(x[]))
+function copy_theme(x::Makie.Attributes)
+    out = Makie.Attributes()
+    for (k, v) in x
+        out[k] = copy_theme(v)
+    end
+    return out
+end
+
 function install_theme!(theme)
     current = Makie.CURRENT_DEFAULT_THEME
     empty!(current)
-    merge!(current, Makie.fast_deepcopy(theme === nothing ? DEFAULT_THEME[] : theme))
+    merge!(current, copy_theme(theme === nothing ? DEFAULT_THEME[] : theme))
     return nothing
 end
 
@@ -309,7 +321,7 @@ function leave!(s::Session, name::Symbol)
     s.figure = Makie.CURRENT_FIGURE[]
     s.backend = Makie.CURRENT_BACKEND[]
     if name in (:set_theme!, :update_theme!, :activate)
-        s.theme = Makie.fast_deepcopy(Makie.CURRENT_DEFAULT_THEME)
+        s.theme = copy_theme(Makie.CURRENT_DEFAULT_THEME)
     end
     return nothing
 end
@@ -623,7 +635,7 @@ end
 
 @setup_workload begin
     @compile_workload begin
-        DEFAULT_THEME[] = Makie.fast_deepcopy(Makie.CURRENT_DEFAULT_THEME)
+        DEFAULT_THEME[] = copy_theme(Makie.CURRENT_DEFAULT_THEME)
         RECIPES[Workload.DEMO_SOURCE] = DemoRecipe
         run_workload(() -> Workload.run(tempdir()))
         GLMakie.closeall(; empty_shader = false)
@@ -646,8 +658,9 @@ function main(path::AbstractString)
         Base.cumulative_compile_timing(true)
     end
     GLMakie.activate!()
-    DEFAULT_THEME[] = Makie.fast_deepcopy(Makie.CURRENT_DEFAULT_THEME)
+    DEFAULT_THEME[] = copy_theme(Makie.CURRENT_DEFAULT_THEME)
     run_workload(() -> Workload.warmup(tempdir()))
+    install_theme!(nothing)                 # the warm-up hides its windows
     existing = MS.try_connect(path)         # another session may have started one meanwhile
     existing === nothing || (close(existing); return nothing)
     MS.remove_path(path)
