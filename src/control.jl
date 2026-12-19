@@ -1,4 +1,4 @@
-"Return the Unix socket path of the server; `MAKIESERVER_SOCKET` overrides it."
+"Return the path at which the server listens; `MAKIESERVER_SOCKET` overrides it."
 socket_path() = get(
     ENV, "MAKIESERVER_SOCKET",
     joinpath(private_directory(), "makieserver-$(VERSION.major).$(VERSION.minor).sock")
@@ -6,12 +6,42 @@ socket_path() = get(
 # Both sides deserialize what they read, so the socket is never in a directory of all users.
 private_directory() = get(() -> mkpath(joinpath(first(DEPOT_PATH), "makieserver")), ENV, "XDG_RUNTIME_DIR")
 
+# At `path` is a Unix socket or, on Windows, a file with the name of a pipe. Every user can list
+# the pipes but not read this file, so the name is random.
+@static if Sys.iswindows()
+    function listen_at(path)
+        name = "\\\\.\\pipe\\makieserver-" * string(rand(Random.RandomDevice(), UInt128); base = 16)
+        server = listen(name)
+        write(path * ".new", name)
+        mv(path * ".new", path; force = true)
+        return server
+    end
+    connect_to(path) = connect(read(path, String))
+else
+    function listen_at(path)
+        server = listen(path)
+        chmod(path, 0o600)
+        return server
+    end
+    connect_to(path) = connect(path)
+end
+
 try_connect(path) =
 try
-    ispath(path) ? connect(path) : nothing
+    ispath(path) ? connect_to(path) : nothing
 catch e
-    e isa Base.IOError || rethrow()
+    e isa Union{Base.IOError, SystemError} || rethrow()
     nothing
+end
+
+# Windows does not remove a file that another session reads. A path without a server is harmless.
+function remove_path(path)
+    try
+        rm(path; force = true)
+    catch e
+        e isa Base.IOError || rethrow()
+    end
+    return nothing
 end
 
 hello(kind::Symbol) = (kind, getpid(), PROTOCOL, rand(UInt))
@@ -48,6 +78,13 @@ function server_environment()
     return env
 end
 
+# The server's manifest must be resolved again after a change of the dependencies of either package.
+function installed(ready)
+    root = pkgdir(@__MODULE__)
+    projects = (joinpath(root, "Project.toml"), joinpath(root, "server", "Project.toml"))
+    return isfile(ready) && mtime(ready) >= maximum(mtime, projects)
+end
+
 """
     MakieServer.start()
 
@@ -66,16 +103,18 @@ function start()
     ready = joinpath(env, "ready")
     log = path * ".log"
     @info "Starting the Makie server; the first start after an installation or update takes some minutes" log
-    install = isfile(ready) ? "" : "using Pkg; Pkg.instantiate(); touch(ARGS[2]); "
+    install = installed(ready) ? "" : "using Pkg; Pkg.resolve(); Pkg.instantiate(); touch(ARGS[2]); "
     code = install * "using MakieServerHost; MakieServerHost.main(ARGS[1])"
     cmd = `$(Base.julia_cmd()[1]) --project=$env --startup-file=no -e $code $path $ready`
     # The load path of the session, for example that of `Pkg.test`, may hide Pkg from the server.
-    cmd = addenv(setenv(cmd; dir = homedir()), "JULIA_LOAD_PATH" => "@:@stdlib")
-    proc = run(pipeline(detach(cmd); stdin = devnull, stdout = log, stderr = log); wait = false)
+    cmd = addenv(setenv(cmd; dir = homedir()), "JULIA_LOAD_PATH" => join(("@", "@stdlib"), Sys.iswindows() ? ';' : ':'))
+    # One open file for both streams: two would overwrite each other.
+    proc = open(io -> run(pipeline(detach(cmd); stdin = devnull, stdout = io, stderr = io); wait = false), log, "w")
     while true
+        exited = process_exited(proc)        # it exits if another session has started a server
         io = try_connect(path)
         io === nothing || (close(io); return nothing)
-        process_exited(proc) && error("the Makie server did not start; see $log")
+        exited && error("the Makie server did not start; see $log")
         sleep(0.05)
     end
     return
@@ -125,17 +164,18 @@ function detect_backend()
 end
 
 function open_connection(path, backend::Symbol)
-    main = connect(path)
-    events = connect(path)
+    main = connect_to(path)
+    events = connect_to(path)
     key = rand(UInt)
     send(main, (:main, getpid(), PROTOCOL, key, backend))
     send(events, (:events, getpid(), PROTOCOL, key))
     reply = receive(main)
     reply[1] === :ret || error(reply[2])
-    return Connection(
-        main, events, ReentrantLock(), Dict(0 => conversion_hook), WeakKeyDict(), Dict(),
-        ReleaseQueue(), ReleaseQueue(), 0, nothing
+    c = Connection(
+        main, events, ReentrantLock(), Dict(0 => conversion_hook), WeakKeyDict(), Dict(), ReleaseQueue(), ReleaseQueue()
     )
+    c.fns[SET_OBSERVABLE] = (id, v) -> set_observable!(c, id, v)
+    return c
 end
 
 function connection()

@@ -203,8 +203,10 @@ function demo_recipe()
     R = Makie.MS.RecipeStub(Demo, :WsDemo, DEMO_SOURCE, :wsdemo)
     f, a, p = R([1.0, 2.0], [1.0, 2.0]; color = :red)
     p.color = :green
+    axislegend(a, [p], ["demo"])
     return f
 end
+Makie.legendelements(p::Demo, legend) = Makie.legendelements(p.plots[1], legend)
 function Makie.plot!(p::Demo)
     lines!(p, p.xs, p.ys; color = p.color)
     p.show[] && scatter!(p, [0.0], [0.0]; color = :orange, markersize = 20)

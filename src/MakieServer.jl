@@ -5,16 +5,18 @@ Makie code. User functions (callbacks, `lift`, recipe bodies) run in the calling
 """
 module MakieServer
 
+using Contour: Contour
 using LaTeXStrings: LaTeXStrings, LaTeXString, latexstring, @L_str
 using Observables: Observables, Observable, AbstractObservable, on, off, onany
 using PrecompileTools: @compile_workload
+using Random: Random, AbstractRNG
 using Serialization: serialize, deserialize
 using Sockets: Sockets, connect, listen, accept
 using TOML: TOML
 
 public start, stop, restart, status, release!, load_extension, GLMakie, CairoMakie
 
-const PROTOCOL = 3
+const PROTOCOL = 4
 
 include("names.jl")
 include("wire.jl")
@@ -54,6 +56,7 @@ module Makie
     for (n, T) in [MS.GROUP_TYPES; [n => MS.Plot{f} for (n, f) in MS.PLOTS]]
         Core.eval(@__MODULE__, :(const $n = $T))
     end
+    const Contours = MS.Contour
     const PlotSpec = MS.Spec
     const BlockSpec = MS.Spec
     const GridLayoutSpec = MS.Spec
@@ -78,7 +81,7 @@ end
 # Compile the client against a fake server that answers every call with a handle.
 @compile_workload begin
     path = tempname()
-    srv = listen(path)
+    srv = listen_at(path)
     function fake(io)
         receive(io)[1] === :events && return nothing
         send(io, (:ret, nothing, Int[]))
@@ -127,7 +130,7 @@ end
     close(c.main)
     close(c.events)
     close(srv)
-    rm(path; force = true)
+    remove_path(path)
 end
 
 end

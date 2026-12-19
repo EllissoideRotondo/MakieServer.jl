@@ -7,8 +7,12 @@ Base.iterate(@nospecialize(h::Handle), st = 1) = rpc(:Server, :iterate, Any[h, s
 for f in (
         :getindex, :length, :size, :firstindex, :lastindex, :first, :last, :keys, :values, :haskey, :get,
         :isopen, :close, :empty!, :delete!, :push!, :pop!, :append!, :insert!, :deleteat!, :notify, :copy, :!,
+        :resize!, :merge, :merge!, :get!, :parent, :inv,
     )
     @eval Base.$f(@nospecialize(h::Handle), @nospecialize(args...); kw...) = rpc(:Base, $(QuoteNode(f)), Any[h, args...], kwvector(kw))
+end
+for f in (:minimum, :maximum, :extrema)
+    @eval Base.$f(@nospecialize(h::Handle)) = rpc(:Base, $(QuoteNode(f)), Any[h])
 end
 Base.first(@nospecialize(h::Handle), n::Integer) = rpc(:Base, :first, Any[h, n])
 Base.last(@nospecialize(h::Handle), n::Integer) = rpc(:Base, :last, Any[h, n])
@@ -18,6 +22,19 @@ for f in (:filter, :findfirst, :findlast, :findall)
 end
 Base.in(@nospecialize(x), h::Handle) = rpc(:Base, :in, Any[x, h])
 Base.:(==)(a::Handle, b::Handle) = a === b || rpc(:Base, :(===), Any[a, b])
+Base.hash(h::Handle, seed::UInt) = hash(rpc(:Base, :objectid, Any[h]), seed)
+# As in Makie, a block or a plot is a scalar in a broadcast.
+Base.broadcastable(h::Handle) = Ref(h)
+const ServerArray = Union{Handle{:Array}, Handle{:PermutedDimsArray}}
+Base.broadcastable(h::ServerArray) = collect(h)
+Base.reverse(h::ServerArray) = reverse(collect(h))
+Base.get(f::Function, h::Handle, k) = haskey(h, k) ? h[k] : f()
+Base.isapprox(a::Handle, b::Handle; kw...) = rpc(:Base, :isapprox, Any[a, b], kwvector(kw))
+const Operand = Union{Number, FixedVec, AbstractString}        # for rectangles, quaternions and rich text
+for f in (:+, :-, :*, :/)
+    @eval Base.$f(a::Handle, b::Union{Handle, Operand}) = rpc(:Base, $(QuoteNode(f)), Any[a, b])
+    @eval Base.$f(a::Operand, b::Handle) = rpc(:Base, $(QuoteNode(f)), Any[a, b])
+end
 Base.map!(f, @nospecialize(h::Handle), inputs, outputs) = rpc(:Base, :map!, Any[f, h, inputs, outputs])
 const Hotkey = Union{EnumValue, Handle}
 Base.:|(a::Hotkey, b::Hotkey) = rpc(:Base, :|, Any[a, b])
@@ -62,12 +79,25 @@ release!(h::Handle) = rpc(:Server, :release, Any[h])
 
 # Observables live in the session; a server observable is mirrored.
 Observables.on(@nospecialize(f), h::Handle; kw...) = rpc(:Server, :on, Any[h, f], kwvector(kw))
+Observables.off(listener::Handle{:ObserverFunction}) = rpc(:Server, :off, Any[listener])
+Observables.off(::Handle, listener::Handle{:ObserverFunction}) = off(listener)
+function Observables.off(h::Handle, @nospecialize(f))
+    ids = Int[id for (id, g) in connection().fns if g === f]
+    return rpc(:Server, :off, Any[h, ids])
+end
 function mirror(h::Handle)
     o = Observable{Any}(h[])
     on(v -> (o[] = v; nothing), h)
     return o
 end
 mirror(o::AbstractObservable) = o
+const ServerObservable = Union{Handle{:Observable}, Handle{:Computed}}
+mirrored(x) = x isa ServerObservable ? mirror(x) : x
+Base.map(f, h::ServerObservable, os...; kw...) = map(f, mirror(h), map(mirrored, os)...; kw...)
+Base.map(f, o::AbstractObservable, h::ServerObservable, os...; kw...) = map(f, o, mirror(h), map(mirrored, os)...; kw...)
+Base.map!(f, o::AbstractObservable, h::ServerObservable, os...; kw...) = map!(f, o, mirror(h), map(mirrored, os)...; kw...)
+Observables.throttle(dt, h::ServerObservable) = Observables.throttle(dt, mirror(h))
+Observables.async_latest(h::ServerObservable, n = 1) = Observables.async_latest(mirror(h), n)
 lift(@nospecialize(f), o::AbstractObservable, os::AbstractObservable...; kw...) = map(f, o, os...; kw...)
 lift(@nospecialize(f), o::Union{Handle, AbstractObservable}, os::Union{Handle, AbstractObservable}...; kw...) =
     map(f, mirror(o), map(mirror, os)...; kw...)
@@ -143,11 +173,33 @@ function register_recipes(c::Connection)
 end
 function call_recipe(r::RecipeStub, args::Vector{Any}, kws)
     register_recipe(connection(), r)
-    return rpc(:Server, :recipe, Any[r.src, r.f, args...], kws)
+    return rpc(:Server, :recipe, Any[r.src, r.f, session_arguments(r.T, args)...], kws)
+end
+
+# Makie converts in the server, which does not know a method such as
+# `convert_arguments(::Type{<:MyRecipe}, x::Vector)`. It asks the session for wrapped arguments.
+function session_arguments(T, args::Vector{Any})
+    has_method = any(methods(convert_arguments)) do m
+        m.module !== @__MODULE__() && Type{T} <: Base.rewrap_unionall(Base.unwrap_unionall(m.sig).parameters[2], m.sig)
+    end
+    has_method || return args
+    first_data = !isempty(args) && args[1] isa Handle && !(args[1] isa ServerObservable) ? 2 : 1
+    data = map(mirrored, args[first_data:end])
+    user_method(convert_arguments, Any[T, map(x -> x isa AbstractObservable ? x[] : x, data)...]) || return args
+    wrap(x) = x isa AbstractObservable ? map(SessionValue, x) : SessionValue(x)
+    return Any[args[1:(first_data - 1)]; map(wrap, data)]
 end
 (r::RecipeStub)(@nospecialize(args...)) = call_recipe(r, Any[args...], NO_KW)
 Core.kwcall(@nospecialize(kw::NamedTuple), r::RecipeStub, @nospecialize(args...)) =
     call_recipe(r, Any[args...], kwvector(kw))
+
+# A package declares `function myplot end` and its extension imports the name, so the recipe
+# adds a method to that function; otherwise the recipe defines the name.
+function recipe_function(m::Module, f::Symbol, stub::Expr)
+    imported = f in names(m; all = true, imported = true) && Base.binding_module(m, f) !== m
+    imported || return :(const $(esc(f)) = $stub)
+    return :($(esc(f))(args...; kw...) = call_recipe($stub, Any[args...], kwvector(kw)))
+end
 
 """
     @recipe Name (arg1, arg2) begin attribute = default ... end
@@ -164,12 +216,13 @@ macro recipe(args...)
     bang = Symbol(lower, :!)
     T = esc(name)
     K = esc(Symbol(name, :Kind))
+    stub(f) = :(RecipeStub($T, $(QuoteNode(name)), $src, $(QuoteNode(f))))
     return quote
         struct $K{A} end
         const $T{A} = Handle{PlotKind{$K{A}}}
-        const $(esc(lower)) = RecipeStub($T, $(QuoteNode(name)), $src, $(QuoteNode(lower)))
-        const $(esc(bang)) = RecipeStub($T, $(QuoteNode(name)), $src, $(QuoteNode(bang)))
-        $(@__MODULE__).recipe_stub(::Type{<:$K}) = $(esc(lower))
+        Core.@__doc__ $(recipe_function(__module__, lower, stub(lower)))
+        $(recipe_function(__module__, bang, stub(bang)))
+        $(@__MODULE__).recipe_stub(::Type{<:$K}) = $(stub(lower))
         nothing
     end
 end

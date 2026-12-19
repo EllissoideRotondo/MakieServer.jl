@@ -25,9 +25,28 @@ end
 
 const NO_METHOD = :MakieServer_no_method
 function conversion_hook(name::Symbol, args::Tuple, kws::Tuple)
-    f = getglobal(@__MODULE__, name)
-    user_method(f, args) || return NO_METHOD
-    return f(args...; kws...)
+    f = getglobal(Makie, name)
+    values = map(unwrap, args)
+    wrapped = name !== :convert_single_argument && any(a -> a isa SessionValue, args)
+    wrapped || user_method(f, values) || return NO_METHOD
+    return f(values...; kws...)
+end
+
+# Functions that Makie calls with the plot of a recipe, or with its type. The server asks the
+# session only for those that have a method of the user.
+const RECIPE_HOOKS = (
+    :boundingbox, :conversion_trait, :data_limits, :extract_colormap, :get_plots, :legendelements,
+    :needs_tight_limits, :preferred_axis_type, :show_data,
+)
+function update_hooks!(c::Connection)
+    world = Base.get_world_counter()
+    (isempty(c.recipes) || c.world == world) && return nothing
+    c.world = world
+    hooks = Symbol[n for n in RECIPE_HOOKS if any(m -> m.module !== @__MODULE__(), methods(getglobal(Makie, n)))]
+    hooks == c.hooks && return nothing
+    c.hooks = hooks
+    rpc(:Server, :hooks, Any[hooks])
+    return nothing
 end
 
 # Plot types, by name in the server. A recipe is added when the session first uses it.
@@ -87,7 +106,7 @@ function redirect_imports(m::Module, pkg::Module)
         root in (:Makie, :GLMakie, :CairoMakie) && return Expr(:., :., :., :MakieServer, root, rest...)
         root === :GeometryBasics && return Expr(:., :., :., :MakieServer, :Makie, rest...)
         if !isdefined(m, root)
-            id = Base.identify_package(pkg, string(root))
+            id = dependency(pkg, string(root))
             id === nothing && return p
             Core.eval(m, :(const $root = $(Base.require(id))))
         end
@@ -99,32 +118,51 @@ function redirect_imports(m::Module, pkg::Module)
     return walk
 end
 
-"Include the Makie extension of `pkg` in the module `m`, which must define `MakieServer`."
-function include_extension(m::Module, pkg::Module)
-    name = nameof(pkg)
-    isdefined(m, name) || Core.eval(m, :(const $name = $pkg))
-    Base.include(redirect_imports(m, pkg), m, makie_extension(pkg))
+project_file(pkg::Module) = TOML.parsefile(joinpath(pkgdir(pkg), "Project.toml"))
+
+"Return the identity of the dependency or weak dependency `name` of `pkg`, or `nothing`."
+function dependency(pkg::Module, name::String)
+    project = project_file(pkg)
+    for section in ("deps", "weakdeps")
+        uuid = get(get(project, section, Dict()), name, nothing)
+        uuid === nothing || return Base.PkgId(Base.UUID(uuid), name)
+    end
     return nothing
 end
 
-function makie_extension(pkg::Module)
-    root = pkgdir(pkg)
-    project = TOML.parsefile(joinpath(root, "Project.toml"))
-    for (name, triggers) in get(project, "extensions", Dict())
-        ts = triggers isa String ? [triggers] : triggers
-        any(in(("Makie", "GLMakie", "CairoMakie")), ts) || continue
-        for file in (joinpath(root, "ext", name * ".jl"), joinpath(root, "ext", name, name * ".jl"))
-            isfile(file) && return file
-        end
+"Include the Makie extensions of `pkg` in the module `m`, which must define `MakieServer`."
+function include_extension(m::Module, pkg::Module)
+    name = nameof(pkg)
+    isdefined(m, name) || Core.eval(m, :(const $name = $pkg))
+    for file in makie_extensions(pkg)
+        Base.include(redirect_imports(m, pkg), m, file)
     end
-    throw(ArgumentError("$pkg has no extension for Makie"))
+    return nothing
+end
+
+"Return the files of the Makie extensions of `pkg` whose other triggers are loaded."
+function makie_extensions(pkg::Module)
+    backends = ("Makie", "GLMakie", "CairoMakie")
+    loaded(t) = t in backends || haskey(Base.loaded_modules, dependency(pkg, t))
+    extensions = Pair{String, Vector{String}}[
+        name => ts isa String ? [ts] : ts for (name, ts) in get(project_file(pkg), "extensions", Dict())
+            if any(in(backends), ts isa String ? [ts] : ts)
+    ]
+    isempty(extensions) && throw(ArgumentError("$pkg has no extension for Makie"))
+    return map(sort!(first.(filter(e -> all(loaded, e.second), extensions)))) do name
+        dir = joinpath(pkgdir(pkg), "ext")
+        file = joinpath(dir, name * ".jl")
+        isfile(file) ? file : joinpath(dir, name, name * ".jl")
+    end
 end
 
 """
     MakieServer.load_extension(MyPackage)
 
-Load the Makie extension of `MyPackage` for this session, so that its plot recipes and
-conversions work with MakieServer. SciMLBase needs no call.
+Load the Makie extensions of `MyPackage` for this session, so that its plot recipes and
+conversions work with MakieServer. An extension that also needs another package is loaded
+only when that package is loaded before the call. SciMLBase needs no call. Throws an
+`ArgumentError` if `MyPackage` has no Makie extension.
 """
 function load_extension(pkg::Module)
     m = Module(Symbol(nameof(pkg), :MakieServerExt))

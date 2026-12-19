@@ -4,9 +4,11 @@ uuid = "114a274a-4076-4b23-9f6d-2f81e2888c3f"
 version = "0.1.0"
 
 [deps]
+Contour = "d38c429a-6771-53c6-b99e-75d170b6e991"
 LaTeXStrings = "b964fa9f-0449-5b57-a5c2-d3ea65f4040f"
 Observables = "510215fc-4207-5dde-b226-833fc4488ee2"
 PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 Serialization = "9e88b42a-f829-5b0c-bbe9-9e923198166b"
 Sockets = "6462fe0b-24de-5631-8697-dd941f90decc"
 TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
@@ -19,19 +21,27 @@ MakieServerSciMLBaseExt = "SciMLBase"
 
 [compat]
 Aqua = "0.8"
+ColorTypes = "0.12.5"
+Contour = "0.6.3"
+GeometryBasics = "0.5.13"
 LaTeXStrings = "1.4.1"
 Observables = "0.5.5"
 PrecompileTools = "1.2"
+Random = "1"
 SciMLBase = "3.61"
 Serialization = "1"
 Sockets = "1"
+StaticArraysCore = "1.4.5"
 TOML = "1"
 Test = "1"
 julia = "1.13"
 
 [extras]
 Aqua = "4c88cf16-eb10-579e-8560-4a9242c79595"
+ColorTypes = "3da002f7-5984-5a60-b8a6-cbb66c0b333f"
+GeometryBasics = "5c1252a2-5f33-56bf-86c9-59e7332b4326"
+StaticArraysCore = "1e83bf80-4336-4d27-bf5d-d5a4f845583c"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["Aqua", "Test"]
+test = ["Aqua", "ColorTypes", "GeometryBasics", "StaticArraysCore", "Test"]

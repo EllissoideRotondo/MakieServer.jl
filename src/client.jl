@@ -9,7 +9,14 @@ mutable struct Connection
     const released_obs::ReleaseQueue
     next::Int
     last_event::Any                    # keeps handles in the last event reply alive
+    incoming::Any                      # (id, value) of an observable that the server is setting
+    active::Int                        # calls that wait for a reply
+    unread::Int                        # replies to come; more than `active` after an interrupt
+    hooks::Vector{Symbol}              # functions with methods of the user for recipes
+    world::UInt                        # world age in which `hooks` was found
 end
+Connection(main, events, lock, fns, obs, recipes, released, released_obs) =
+    Connection(main, events, lock, fns, obs, recipes, released, released_obs, 0, nothing, nothing, 0, 0, Symbol[], 0)
 
 const CONN = Ref{Union{Nothing, Connection}}(nothing)
 
@@ -52,19 +59,32 @@ function register_fn!(c::Connection, @nospecialize(f))
     return id
 end
 
-is_base_function(@nospecialize(f)) =
-    Base.issingletontype(typeof(f)) && from_base(typeof(f)) && isempty(typeof(f).parameters)
-
 function obs_ref(c::Connection, x::AbstractObservable)
     id = get(c.obs, x, 0)
     if id == 0
         id = newid!(c)
         c.obs[x] = id
-        on(v -> (CONN[] === c && rpc(:Server, :setobs, Any[id, v]); nothing), x)
+        on(v -> (CONN[] === c && c.incoming !== (id, v) && rpc(:Server, :setobs, Any[id, v]); nothing), x)
         release(_) = trypush!(c.released_obs, id) || finalizer(release, x)
         x isa Observable && finalizer(release, x)
     end
-    return ObsRef(id, encode(c, x[]))
+    T = eltype(x)
+    return ObsRef(id, encode(c, x[]), !isconcretetype(T) || T <: AbstractArray && !isconcretetype(eltype(T)))
+end
+
+# The server changed its copy of an observable of the session.
+const SET_OBSERVABLE = -1
+function set_observable!(c::Connection, id::Int, @nospecialize(v))
+    x = findfirst(==(id), c.obs)
+    x === nothing && return nothing
+    outer = c.incoming
+    c.incoming = (id, v)
+    try
+        x[] = v
+    finally
+        c.incoming = outer
+    end
+    return nothing
 end
 
 """
@@ -76,10 +96,17 @@ Extensions add methods.
 stand_in(::Type) = nothing
 to_stand_in(S::Type, x) = S(x)
 
+"A value that the server could read, but that a method of the user converts in the session."
+struct SessionValue
+    val::Any
+end
+unwrap(@nospecialize(x)) = x isa SessionValue ? x.val : x
+
 function foreign(c::Connection, @nospecialize(x))
     register_recipes(c)        # the conversion of x may name them
-    name = string(nameof(typeof(x)))
-    x isa AbstractArray && (name *= " of " * string(eltype(x)))
+    v = unwrap(x)
+    name = string(nameof(typeof(v)))
+    v isa AbstractArray && (name *= " of " * string(eltype(v)))
     return ForeignRef(register_fn!(c, x), name)
 end
 
@@ -109,7 +136,7 @@ end
 function encode_array(c::Connection, @nospecialize(x::AbstractArray))
     T = eltype(x)
     x isa Array || !has_conversion(typeof(x)) || return foreign(c, x)
-    isconcretetype(T) && plain(T) && return collect(x)
+    isconcretetype(T) && (plain(T) || shipped(T)) && return collect(x)
     S = stand_in(T)
     S === nothing || return map(y -> to_stand_in(S, y), collect(x))
     opaque(T) && return foreign(c, x)
@@ -117,8 +144,13 @@ function encode_array(c::Connection, @nospecialize(x::AbstractArray))
     return map(y -> encode(c, y), collect(x))
 end
 
+"Return whether `x` is a finite iterator of Base, such as a generator or a `zip`."
+is_iterator(@nospecialize(x)) =
+    (x isa Union{Base.Generator, Base.KeySet, Base.ValueIterator} || parentmodule(typeof(x)) === Base.Iterators) &&
+    !(Base.IteratorSize(x) isa Base.IsInfinite)
+
 encode(c::Connection, @nospecialize(x)) =
-if plain(typeof(x))
+if plain(typeof(x)) || shipped(typeof(x))
     x
 elseif x isa Spec
     SpecRef(x.name, Any[encode(c, a) for a in x.args], Pair{Symbol, Any}[k => encode(c, v) for (k, v) in x.kws])
@@ -143,13 +175,13 @@ elseif x isa Pair
     encode(c, x.first) => encode(c, x.second)
 elseif x isa AbstractArray
     encode_array(c, x)
-elseif x isa Base.Generator
+elseif is_iterator(x)
     encode(c, collect(x))
 elseif x isa AbstractDict
     Dict{Any, Any}(encode(c, k) => encode(c, v) for (k, v) in x)
 elseif x isa Function
     is_base_function(x) ? x : FnRef(register_fn!(c, x))
-elseif x isa Type && from_base(x) || x isa Colon || x isa Regex
+elseif x isa Type && (from_base(x) || in_server_package(x)) || x isa Colon || x isa Regex
     x
 else
     foreign(c, x)
@@ -164,16 +196,20 @@ elseif x isa Stub && x.mod === :PlotType
     plot_type(x.name)
 elseif x isa Tuple && !plain(typeof(x))
     map(y -> decode(c, y), x)
+elseif x isa Pair
+    decode(c, x.first) => decode(c, x.second)
 else
     x
 end
 
+# Return the value too: the server may still need a handle in it when the reply is sent.
 function run_callback(c::Connection, msg)
     try
         args = Any[decode(c, a) for a in msg[3]]
-        return (:ret, encode(c, Base.invokelatest(c.fns[msg[2]], args...)))
+        val = Base.invokelatest(c.fns[msg[2]], args...)
+        return val, (:ret, encode(c, val))
     catch e
-        return (:err, sprint(showerror, e, catch_backtrace()))
+        return nothing, (:err, sprint(showerror, e, catch_backtrace()))
     end
 end
 
@@ -181,8 +217,7 @@ function event_loop(c::Connection)
     try
         while !eof(c.events)
             msg = receive(c.events)
-            reply = run_callback(c, msg)
-            c.last_event = reply
+            c.last_event, reply = run_callback(c, msg)
             send(c.events, reply)
         end
     catch e
@@ -193,31 +228,68 @@ end
 
 const NO_KW = Pair{Symbol, Any}[]
 
+function receive_reply(c::Connection)
+    msg = receive(c.main)
+    msg[1] === :cb || (c.unread -= 1)
+    return msg
+end
+
+# An interrupt ends a call in the session only. Read the rest of its messages, and refuse its
+# callbacks, so that the next message belongs to the next call.
+function settle!(c::Connection)
+    while c.unread > c.active
+        msg = receive_reply(c)
+        if msg[1] === :cb
+            send(c.main, (:err, "the call was interrupted"))
+        else
+            msg[1] === :ret && decode(c, msg[2])       # the server frees the collected handles
+            foreach(id -> delete!(c.fns, id), msg[3])
+        end
+    end
+    return nothing
+end
+
 "Call `mod.name` in the server and return its result, serving nested callbacks meanwhile."
 function rpc(mod::Symbol, name::Symbol, args::Vector{Any}, kws::Vector{Pair{Symbol, Any}} = NO_KW)
     c = connection()
+    update_hooks!(c)
     return GC.@preserve args kws @lock c.lock begin
-        released = drain!(c.released)        # before encoding: no id below can be in it
-        released_obs = drain!(c.released_obs)
-        eargs = Any[encode(c, a) for a in args]
-        ekws = Pair{Symbol, Any}[k => encode(c, v) for (k, v) in kws]
+        released = Int[]
+        released_obs = Int[]
+        delivered = false
+        waiting = false
         try
+            settle!(c)
+            released = drain!(c.released)        # before encoding: no id below can be in it
+            released_obs = drain!(c.released_obs)
+            eargs = Any[encode(c, a) for a in args]
+            ekws = Pair{Symbol, Any}[k => encode(c, v) for (k, v) in kws]
+            c.active += 1
+            waiting = true
+            c.unread += 1
             send(c.main, (:call, mod, name, eargs, ekws, released, released_obs))
+            delivered = true
             while true
-                msg = receive(c.main)
+                msg = receive_reply(c)
                 if msg[1] === :cb
-                    send(c.main, run_callback(c, msg))
+                    _, reply = run_callback(c, msg)
+                    settle!(c)
+                    send(c.main, reply)
                     continue
                 end
                 val = msg[1] === :ret ? decode(c, msg[2]) : nothing
                 foreach(id -> delete!(c.fns, id), msg[3])
                 msg[1] === :ret && return val
+                delivered = msg[1] !== :unreadable
                 throw(MakieServerError(string(mod, ".", name), msg[2]))
             end
         catch e
             e isa Union{Base.IOError, EOFError} || rethrow()
             CONN[] === c && (CONN[] = nothing)
             error("the Makie server has stopped; its figures are gone, and the next plot starts a server")
+        finally
+            waiting && (c.active -= 1)
+            delivered || (putback!(c.released, released); putback!(c.released_obs, released_obs))
         end
     end
 end
@@ -238,6 +310,6 @@ function kwvector(@nospecialize(kw::NamedTuple))
 end
 kwvector(kw::Base.Pairs) = kwvector(values(kw))
 
-(s::Stub)(@nospecialize(args...)) = rpc(s.mod, s.name, Any[args...])
-Core.kwcall(@nospecialize(kw::NamedTuple), s::Stub, @nospecialize(args...)) =
+(@nospecialize(s::Stub))(@nospecialize(args...)) = rpc(s.mod, s.name, Any[args...])
+Core.kwcall(@nospecialize(kw::NamedTuple), @nospecialize(s::Stub), @nospecialize(args...)) =
     rpc(s.mod, s.name, Any[args...], kwvector(kw))

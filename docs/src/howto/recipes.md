@@ -25,6 +25,15 @@ fig, ax, p = ribbon(x, sin.(x); width = 0.3)
 
 The attribute block can use only Makie names and literals. The body of `plot!` can use everything in the session.
 
+Methods that adapt Makie to the recipe also work, for example:
+
+```julia
+Makie.convert_arguments(::Type{<:Ribbon}, y::AbstractVector) = (1:length(y), y)
+Makie.legendelements(p::Ribbon, legend) = Makie.legendelements(p.plots[2], legend)
+```
+
+The server asks the session for methods of `boundingbox`, `conversion_trait`, `data_limits`, `extract_colormap`, `get_plots`, `legendelements`, `needs_tight_limits`, `preferred_axis_type` and `show_data`.
+
 ## Plot a type of your own
 
 Add a method to `Makie.convert_arguments`:
@@ -51,4 +60,4 @@ using MakieServer, MakieServer.GLMakie, MyPackage
 MakieServer.load_extension(MyPackage)
 ```
 
-The package does not change, and Makie is not loaded in the session.
+If the extension also needs a third package, load that package before the call. The package does not change, and Makie is not loaded in the session.
