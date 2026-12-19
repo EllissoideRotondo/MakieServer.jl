@@ -105,15 +105,15 @@ RGBAf(c::RGBf, a = 1) = RGBAf(c.r, c.g, c.b, a)
 from_base(T) = Base.moduleroot(parentmodule(T)) in (Base, Core)
 "Return whether values of type `T` can be sent unchanged."
 plain(T::Type) =
-    if T <: Union{FixedVec, RGBf, RGBAf, EnumValue, LaTeXString, Automatic, ConversionTrait}
-        true
-    elseif T <: Tuple
-        isconcretetype(T) && all(plain, fieldtypes(T))
-    elseif T <: Union{Number, AbstractString, Symbol, Nothing, Missing, Char, AbstractRange}
-        from_base(T) && all(p -> !(p isa Type) || plain(p), T.parameters)
-    else
-        nameof(Base.moduleroot(parentmodule(T))) === :Dates
-    end
+if T <: Union{FixedVec, RGBf, RGBAf, EnumValue, LaTeXString, Automatic, ConversionTrait}
+    true
+elseif T <: Tuple
+    isconcretetype(T) && all(plain, fieldtypes(T))
+elseif T <: Union{Number, AbstractString, Symbol, Nothing, Missing, Char, AbstractRange}
+    from_base(T) && all(p -> !(p isa Type) || plain(p), T.parameters)
+else
+    nameof(Base.moduleroot(parentmodule(T))) === :Dates
+end
 
 function send(io::IO, @nospecialize(msg))
     buf = IOBuffer()

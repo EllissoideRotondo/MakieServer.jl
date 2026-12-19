@@ -2,7 +2,7 @@
 const t0 = time_ns()
 ENV["BACKEND"] == "client" ? (@eval using MakieServer.GLMakie) : (@eval using GLMakie)
 GLMakie.activate!(visible = false)
-println("load ", round((time_ns() - t0) / 1e9; digits = 3))
+println("load ", round((time_ns() - t0) / 1.0e9; digits = 3))
 @recipe SmallThing (xs, ys) begin
     color = :teal
     width = 2
@@ -28,7 +28,17 @@ function Makie.plot!(p::BigThing)
     return p
 end
 pts = [Point2f(x, sin(x)) for x in 0:0.1:10]
-go(n, f) = println(rpad(n, 14), round(@elapsed(try save(joinpath(ENV["OUT"], ENV["BACKEND"] * "_r_$n.png"), f()) catch e println(first(sprint(showerror, e), 700)) end); digits = 3))
+go(n, f) = println(
+    rpad(n, 14), round(
+        @elapsed(
+            try
+                save(joinpath(ENV["OUT"], ENV["BACKEND"] * "_r_$n.png"), f())
+            catch e
+                println(first(sprint(showerror, e), 700))
+            end
+        ); digits = 3
+    )
+)
 go("small", () -> smallthing(1:3, [1.0, 2.0, 3.0]))
 go("small2", () -> smallthing(1:3, [1.0, 2.0, 3.0]))
 go("big", () -> bigthing(pts))

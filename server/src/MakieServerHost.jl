@@ -91,8 +91,10 @@ end
 
 const ENUM_MODULES = (Makie.Mouse, Makie.Keyboard, Makie.MouseEventTypes)
 const SmallVec = Union{Makie.Point, Makie.Vec}
-plot_stub(P) = MS.Stub(:PlotType, P <: Makie.Plot{Makie.plot} ? :Plot :
-    Base.invokelatest(Makie.plotsym, P))        # the recipe may be newer than the running task
+plot_stub(P) = MS.Stub(
+    :PlotType, P <: Makie.Plot{Makie.plot} ? :Plot :
+        Base.invokelatest(Makie.plotsym, P)
+)        # the recipe may be newer than the running task
 function plot_type(s::Session, name::Symbol)
     name === :Plot && return Makie.Plot{Makie.plot}
     isdefined(Makie, name) && return getglobal(Makie, name)
@@ -121,72 +123,72 @@ function remote_handle(s::Session, @nospecialize(x))
 end
 
 encode(s::Session, @nospecialize(x)) =
-    if x isa ServerBits && isconcretetype(typeof(x))
-        recast(client_type(typeof(x)), x)
-    elseif x isa Foreign && x.session === s
-        MS.ForeignRef(x.id, x.type)
-    elseif x isa RemoteFn && x.session === s
-        MS.FnRef(x.id)
-    elseif x isa Type && x <: Makie.Plot
-        plot_stub(x)
-    elseif x isa Makie.Automatic
-        MS.automatic
-    elseif x isa Makie.ConversionTrait && isdefined(MS, nameof(typeof(x)))
-        getglobal(MS, nameof(typeof(x)))()
-    elseif x isa Tuple
-        map(y -> encode(s, y), x)
-    elseif MS.plain(typeof(x))
-        x
-    elseif x isa Enum && parentmodule(typeof(x)) in ENUM_MODULES
-        MS.EnumValue(nameof(parentmodule(typeof(x))), Symbol(x))
-    elseif x isa Array && isconcretetype(eltype(x)) && eltype(x) <: ServerBits
-        collect(reinterpret(client_type(eltype(x)), x))
-    elseif x isa Array && isconcretetype(eltype(x)) && MS.plain(eltype(x))
-        x
-    else
-        remote_handle(s, x)
-    end
+if x isa ServerBits && isconcretetype(typeof(x))
+    recast(client_type(typeof(x)), x)
+elseif x isa Foreign && x.session === s
+    MS.ForeignRef(x.id, x.type)
+elseif x isa RemoteFn && x.session === s
+    MS.FnRef(x.id)
+elseif x isa Type && x <: Makie.Plot
+    plot_stub(x)
+elseif x isa Makie.Automatic
+    MS.automatic
+elseif x isa Makie.ConversionTrait && isdefined(MS, nameof(typeof(x)))
+    getglobal(MS, nameof(typeof(x)))()
+elseif x isa Tuple
+    map(y -> encode(s, y), x)
+elseif MS.plain(typeof(x))
+    x
+elseif x isa Enum && parentmodule(typeof(x)) in ENUM_MODULES
+    MS.EnumValue(nameof(parentmodule(typeof(x))), Symbol(x))
+elseif x isa Array && isconcretetype(eltype(x)) && eltype(x) <: ServerBits
+    collect(reinterpret(client_type(eltype(x)), x))
+elseif x isa Array && isconcretetype(eltype(x)) && MS.plain(eltype(x))
+    x
+else
+    remote_handle(s, x)
+end
 
 module_named(m::Symbol) = m === :Makie ? Makie : m === :GLMakie ? GLMakie : m === :CairoMakie ? CairoMakie : Base
 
 decode(s::Session, @nospecialize(x)) =
-    if x isa MS.HandleRef
-        s.objs[x.id]
-    elseif x isa ClientBits
-        recast(server_type(typeof(x)), x)
-    elseif x isa Array && isconcretetype(eltype(x)) && eltype(x) <: ClientBits
-        collect(reinterpret(server_type(eltype(x)), x))
-    elseif x isa MS.ObsRef
-        get!(() -> Observables.Observable(decode(s, x.val)), s.obs, x.id)
-    elseif x isa MS.FnRef
-        RemoteFn(s, x.id)
-    elseif x isa MS.ForeignRef
-        Foreign(s, x.id, x.type)
-    elseif x isa MS.SpecRef
-        getproperty(Makie.SpecApi, x.name)(map(a -> decode(s, a), x.args)...; (k => decode(s, v) for (k, v) in x.kws)...)
-    elseif x isa Vector{MS.SpecRef} && isempty(x)
-        Makie.PlotSpec[]
-    elseif x isa MS.Automatic
-        Makie.automatic
-    elseif x isa MS.ConversionTrait
-        getglobal(Makie, nameof(typeof(x)))()
-    elseif x isa MS.Stub && x.mod === :PlotType
-        plot_type(s, x.name)
-    elseif x isa MS.Stub
-        getglobal(module_named(x.mod), x.name)
-    elseif x isa MS.EnumValue
-        getglobal(getglobal(Makie, x.mod), x.name)
-    elseif x isa Union{Tuple, NamedTuple}
-        map(y -> decode(s, y), x)
-    elseif x isa Pair
-        decode(s, x.first) => decode(s, x.second)
-    elseif x isa Dict{Any, Any}
-        Dict(decode(s, k) => decode(s, v) for (k, v) in x)
-    elseif x isa Array && !isbitstype(eltype(x)) && eltype(x) !== String
-        map(y -> decode(s, y), x)
-    else
-        x
-    end
+if x isa MS.HandleRef
+    s.objs[x.id]
+elseif x isa ClientBits
+    recast(server_type(typeof(x)), x)
+elseif x isa Array && isconcretetype(eltype(x)) && eltype(x) <: ClientBits
+    collect(reinterpret(server_type(eltype(x)), x))
+elseif x isa MS.ObsRef
+    get!(() -> Observables.Observable(decode(s, x.val)), s.obs, x.id)
+elseif x isa MS.FnRef
+    RemoteFn(s, x.id)
+elseif x isa MS.ForeignRef
+    Foreign(s, x.id, x.type)
+elseif x isa MS.SpecRef
+    getproperty(Makie.SpecApi, x.name)(map(a -> decode(s, a), x.args)...; (k => decode(s, v) for (k, v) in x.kws)...)
+elseif x isa Vector{MS.SpecRef} && isempty(x)
+    Makie.PlotSpec[]
+elseif x isa MS.Automatic
+    Makie.automatic
+elseif x isa MS.ConversionTrait
+    getglobal(Makie, nameof(typeof(x)))()
+elseif x isa MS.Stub && x.mod === :PlotType
+    plot_type(s, x.name)
+elseif x isa MS.Stub
+    getglobal(module_named(x.mod), x.name)
+elseif x isa MS.EnumValue
+    getglobal(getglobal(Makie, x.mod), x.name)
+elseif x isa Union{Tuple, NamedTuple}
+    map(y -> decode(s, y), x)
+elseif x isa Pair
+    decode(s, x.first) => decode(s, x.second)
+elseif x isa Dict{Any, Any}
+    Dict(decode(s, k) => decode(s, v) for (k, v) in x)
+elseif x isa Array && !isbitstype(eltype(x)) && eltype(x) !== String
+    map(y -> decode(s, y), x)
+else
+    x
+end
 
 # Makie asks the session to convert arguments that live there.
 
@@ -247,8 +249,10 @@ end
 function foreign_hint(args)
     types = unique(String[a.type for a in args if a isa Foreign])
     isempty(types) && return ""
-    return string("\nMakie cannot convert arguments of these types, which belong to the session: ", join(types, ", "),
-        ". Define `Makie.convert_arguments` for them, or pass numbers or points.")
+    return string(
+        "\nMakie cannot convert arguments of these types, which belong to the session: ", join(types, ", "),
+        ". Define `Makie.convert_arguments` for them, or pass numbers or points."
+    )
 end
 
 # Session state
@@ -466,9 +470,11 @@ end
 
 function status()
     rss = Sys.islinux() ? parse(Int, split(read("/proc/self/statm", String))[2]) * Sys.PAGESIZE : Sys.maxrss()
-    return (; pid = getpid(), ram_mb = round(Int, rss / 2^20), sessions = length(SESSIONS),
+    return (;
+        pid = getpid(), ram_mb = round(Int, rss / 2^20), sessions = length(SESSIONS),
         objects = sum(s -> length(s.objs), SESSIONS; init = 0), makie = string(pkgversion(Makie)),
-        julia = string(VERSION), windows = count(x -> is_window(x) && isopen(x), GLMakie.ALL_SCREENS), uptime_s = round(Int, time() - T0[]))
+        julia = string(VERSION), windows = count(x -> is_window(x) && isopen(x), GLMakie.ALL_SCREENS), uptime_s = round(Int, time() - T0[]),
+    )
 end
 
 function handle_connection(io, server)
@@ -488,8 +494,12 @@ function handle_connection(io, server)
         other = pop!(PENDING, key, nothing)
         other === nothing && (PENDING[key] = (io, msg); return nothing)
         (main, mmsg), (events, _) = kind === :main ? ((io, msg), other) : (other, (io, msg))
-        serve(Session(msg[2], main, events, ReentrantLock(), Dict(), Dict(), Dict(), MS.ReleaseQueue(), [],
-            nothing, 0, false, 0, nothing, module_named(mmsg[5]), nothing, nothing))
+        serve(
+            Session(
+                msg[2], main, events, ReentrantLock(), Dict(), Dict(), Dict(), MS.ReleaseQueue(), [],
+                nothing, 0, false, 0, nothing, module_named(mmsg[5]), nothing, nothing
+            )
+        )
     end
     return nothing
 end

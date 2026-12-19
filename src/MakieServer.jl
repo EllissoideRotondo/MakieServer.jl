@@ -12,6 +12,8 @@ using Serialization: serialize, deserialize
 using Sockets: Sockets, connect, listen, accept
 using TOML: TOML
 
+public start, stop, restart, status, release!, load_extension, GLMakie, CairoMakie
+
 const PROTOCOL = 3
 
 include("names.jl")
@@ -21,12 +23,14 @@ include("conversions.jl")
 include("api.jl")
 include("control.jl")
 
-const LOCAL = [:Observable, :AbstractObservable, :on, :off, :onany, :lift, :save, :record, :plot!,
+const LOCAL = [
+    :Observable, :AbstractObservable, :on, :off, :onany, :lift, :save, :record, :plot!,
     :LaTeXString, :latexstring, :RGBf, :RGBAf, :Point, :Vec, :Point2, :Point3, :Point2f, :Point3f,
     :Point4f, :Point2d, :Point3d, :Vec2, :Vec3, :Vec4, :Vec2f, :Vec3f, :Vec4f, :Vec2d, :Vec3d,
     Symbol("@L_str"), Symbol("@lift"), Symbol("@recipe"), Symbol("@colorant_str"),
     :Plot, :convert_arguments, :convert_single_argument, :plottype, :used_attributes, :conversion_trait,
-    :expand_dimensions, :SpecApi, :automatic, :Automatic, :Observables, :ComputePipeline, first.(TRAITS)...]
+    :expand_dimensions, :SpecApi, :automatic, :Automatic, :Observables, :ComputePipeline, first.(TRAITS)...,
+]
 const LOCAL_PLOTS = first.(PLOTS)
 
 "Stand-in for the module Makie."
@@ -58,7 +62,7 @@ end
 
 for B in (:GLMakie, :CairoMakie)
     names = [MakieServer.LOCAL; EXPORTED; first.(ENUMS); LOCAL_PLOTS]
-    @eval module $B
+    @eval @doc $("Stand-in for the module $B: the names of Makie, drawn in the server by $B.") module $B
         import ..Makie
         $(Expr(:import, Expr(:(:), Expr(:., :., :., :Makie), [Expr(:., n) for n in names]...)))
         import ..MakieServer as MS

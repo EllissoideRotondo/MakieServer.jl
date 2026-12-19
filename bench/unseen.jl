@@ -9,7 +9,7 @@ function step(f, n)
     catch e
         println(n, " ERROR ", first(sprint(showerror, e), 900))
     end
-    println("TIME ", n, " ", round(t; digits = 3))
+    return println("TIME ", n, " ", round(t; digits = 3))
 end
 step("lorenz") do
     p = Point3f[(1, 1, 1)]
@@ -54,4 +54,4 @@ step("polar_streams") do
     f = Figure(); p = PolarAxis(f[1, 1]); heatmap!(p, 0 .. 2pi, 0 .. 1, [sin(i / 5) for i in 1:40, j in 1:20])
     a = Axis(f[1, 2]); streamplot!(a, q -> Point2f(-q[1], 2q[2]), -1 .. 1, -1 .. 1; colormap = :magma); f
 end
-println("TOTAL ", round((time_ns() - t0) / 1e9; digits = 2))
+println("TOTAL ", round((time_ns() - t0) / 1.0e9; digits = 2))

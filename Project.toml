@@ -18,6 +18,7 @@ SciMLBase = "0bca4576-84f4-4d90-8ffe-ffa030f20462"
 MakieServerSciMLBaseExt = "SciMLBase"
 
 [compat]
+Aqua = "0.8"
 LaTeXStrings = "1.4.1"
 Observables = "0.5.5"
 PrecompileTools = "1.2"
@@ -29,7 +30,8 @@ Test = "1"
 julia = "1.13"
 
 [extras]
+Aqua = "4c88cf16-eb10-579e-8560-4a9242c79595"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["Test"]
+test = ["Aqua", "Test"]

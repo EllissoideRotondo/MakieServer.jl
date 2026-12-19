@@ -1,0 +1,10 @@
+[deps]
+Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
+MakieServer = "114a274a-4076-4b23-9f6d-2f81e2888c3f"
+
+[sources]
+MakieServer = {path = ".."}
+
+[compat]
+Documenter = "1"
+julia = "1.13"

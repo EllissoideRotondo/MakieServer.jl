@@ -1,5 +1,9 @@
 # MakieServer.jl
 
+[![CI](https://github.com/EllissoideRotondo/MakieServer.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/EllissoideRotondo/MakieServer.jl/actions/workflows/CI.yml)
+[![Documentation](https://img.shields.io/badge/docs-dev-blue.svg)](https://ellissoiderotondo.github.io/MakieServer.jl/dev/)
+[![Aqua QA](https://juliatesting.github.io/Aqua.jl/dev/assets/badge.svg)](https://github.com/JuliaTesting/Aqua.jl)
+
 MakieServer.jl is a client for [Makie](https://docs.makie.org) that draws in a separate Julia process, which stays warm between scripts. Loading Makie and compiling the first plot takes several seconds in each new Julia session; here one server pays that cost when it starts, and every later script connects to it in a fraction of a second. The script contains ordinary Makie code, and all Julia sessions of a user share the same server.
 
 Features include:
@@ -41,40 +45,32 @@ The first plot starts the server if none runs. Use `using MakieServer.CairoMakie
 
 A window closes when its script ends. To leave it open, call `display(fig; keep = true)`.
 
-## Server control
+To pay the cost in advance, start the server from a shell with `julia -m MakieServer start`; `status`, `stop` and `restart` work in the same way.
 
-Start the server at login, or whenever you want to pay the cost, from a shell:
+## Speed
 
-```
-julia -m MakieServer start
-```
+The table compares the time of a whole script, from the launch of Julia to its exit, with the server already running. Both write identical PNG files.
 
-The commands `status`, `stop` and `restart` work in the same way. `MakieServer.start()`, `MakieServer.status()`, `MakieServer.stop()` and `MakieServer.restart()` do the same from Julia. The server uses about 1.5 GB of memory. Stopping it closes the windows of every session.
+| Script | GLMakie | MakieServer | Speedup |
+|:--|--:|--:|--:|
+| One line plot | 4.04 s | 0.34 s | 12x |
+| Lines, scatter, heat map, surface and `@lift` | 7.80 s | 0.78 s | 10x |
+| Five figures that the server has not drawn before | 33.7 s | 6.0 s | 5.6x |
 
-## Other packages with Makie recipes
+Measured with Julia 1.13.4 and Makie 0.24.17 on Linux; the first two rows are medians of five runs, the third is a single run. The scripts and further results are in [bench](bench/README.md).
 
-SciMLBase.jl needs no setup. For another package that has a Makie extension, load the extension once in the script:
+## Documentation
 
-```julia
-using MakieServer, MakieServer.GLMakie, MyPackage
-
-MakieServer.load_extension(MyPackage)
-```
-
-## How it works
-
-Figures, axes and plots live in the server, and the session holds typed handles to them, so that `ax isa Axis` and dispatch on plot types work. Your functions run in your session: the server calls back for a `lift`, an event handler, the body of a recipe or a conversion of your own type. Code that you write for these functions therefore compiles in each new session, as any Julia code does.
+The [manual](https://ellissoiderotondo.github.io/MakieServer.jl/dev/) has a tutorial, guides to the control of the server and to recipes and other packages, an explanation of which code runs in which process, and the reference of the functions that MakieServer adds. Everything else is in the [documentation of Makie](https://docs.makie.org).
 
 ## Limits
 
-- A plot type or option that the server has not drawn since its start compiles on first use, then stays compiled until the server stops.
-- Every property access is a message to the server, about 30 µs each. Pass arrays, not loops over single points.
+- The server uses about 1.5 GB of memory, and stopping it closes the windows of every session.
+- A plot type that the server has not drawn since its start compiles on first use.
 - The server handles one call at a time, so a slow callback delays the other sessions.
-- The attribute block of `@recipe` is evaluated in the server and can use only Makie names and literals.
-- Makie does not choose the axis type for an array type of your own; pass, for example, `axis = (; type = Axis3)`.
 - Unitful axes are not supported.
 
-Timings and the scripts that compare the output with that of Makie are in [bench](bench/README.md).
+The manual has the [full list](https://ellissoiderotondo.github.io/MakieServer.jl/dev/explanation/#Limits).
 
 ## Acknowledgements
 

@@ -4,10 +4,14 @@ Base.setproperty!(@nospecialize(h::Handle), n::Symbol, @nospecialize(v)) = (rpc(
 Base.propertynames(@nospecialize(h::Handle)) = Tuple(rpc(:Server, :propertynames, Any[h]))
 Base.setindex!(@nospecialize(h::Handle), @nospecialize(v), @nospecialize(i...)) = (rpc(:Base, :setindex!, Any[h, v, i...]); v)
 Base.iterate(@nospecialize(h::Handle), st = 1) = rpc(:Server, :iterate, Any[h, st])
-for f in (:getindex, :length, :size, :firstindex, :lastindex, :first, :last, :keys, :values, :haskey, :get,
-        :isopen, :close, :empty!, :delete!, :push!, :pop!, :append!, :insert!, :deleteat!, :notify, :copy, :!)
+for f in (
+        :getindex, :length, :size, :firstindex, :lastindex, :first, :last, :keys, :values, :haskey, :get,
+        :isopen, :close, :empty!, :delete!, :push!, :pop!, :append!, :insert!, :deleteat!, :notify, :copy, :!,
+    )
     @eval Base.$f(@nospecialize(h::Handle), @nospecialize(args...); kw...) = rpc(:Base, $(QuoteNode(f)), Any[h, args...], kwvector(kw))
 end
+Base.first(@nospecialize(h::Handle), n::Integer) = rpc(:Base, :first, Any[h, n])
+Base.last(@nospecialize(h::Handle), n::Integer) = rpc(:Base, :last, Any[h, n])
 Base.lastindex(@nospecialize(h::Handle), d::Int) = rpc(:Base, :lastindex, Any[h, d])
 for f in (:filter, :findfirst, :findlast, :findall)
     @eval Base.$f(f::Function, h::Handle) = $f(f, collect(h))
@@ -84,7 +88,7 @@ macro lift(ex)
     end
     body = walk(ex)
     isempty(obs) && throw(ArgumentError("@lift needs at least one \$observable"))
-    return :($lift($(esc(:(($(names...),) -> $body))), $(map(esc, obs)...)))
+    return :($lift($(esc(Expr(:->, Expr(:tuple, names...), body))), $(map(esc, obs)...)))
 end
 
 macro colorant_str(s)

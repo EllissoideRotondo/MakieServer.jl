@@ -1,5 +1,5 @@
 # Runs a private server. Two sessions are two connections of this process.
-using Test
+using Aqua, Test
 ENV["MAKIESERVER_SOCKET"] = tempname()
 using MakieServer.GLMakie
 import MakieServer.CairoMakie
@@ -77,6 +77,10 @@ try
             @test_throws MS.MakieServerError lines!(a, 1:3; nonsense = 1)
             @test a.title[] == "u"       # the connection survives errors
         end
+        @testset "package quality" begin
+            Aqua.test_all(MS)
+            @test isempty(Docs.undocumented_names(MS))
+        end
         @testset "handles have Makie's types" begin
             f, a, l = lines(1:3, 1:3)
             b = Button(f[2, 1])
@@ -85,6 +89,7 @@ try
             @test !(l isa Scatter) && !(b isa Makie.AbstractAxis)
             @test filter(x -> x isa Button, f.content) == [b]
             @test only(contents(f[1, 1])) isa Axis
+            @test only(first(f.content, 1)) == a && only(last(f.content, 1)) == b
         end
         @testset "observables and callbacks" begin
             f, a, l = lines(1:3, 1:3)

@@ -71,14 +71,21 @@ function mixed_types()
     end
     for x in axes
         push!(out, :mixed_stats => a -> (barplot!(a, x, x); stem!(a, x, x); stairs!(a, x, x); band!(a, x, x, x); density!(a, collect(Float64, x); direction = :y); hist!(a, collect(x))))
-        push!(out, :mixed_grid => function (a)
-            for z in (rand(n, n), rand(Float32, n, n))
-                heatmap!(a, x, x, z); contour!(a, x, x, z; color = :black); contourf!(a, x, x, z)
+        push!(
+            out, :mixed_grid => function (a)
+                for z in (rand(n, n), rand(Float32, n, n))
+                    heatmap!(a, x, x, z); contour!(a, x, x, z; color = :black); contourf!(a, x, x, z)
+                end
+                return
             end
-        end)
+        )
     end
-    push!(out, :mixed_bars => a -> (barplot!(a, [1, 1, 2, 2], [1, 2, 3, 4]; stack = [1, 2, 1, 2], color = [1, 2, 1, 2]);
-        barplot!(a, [1, 1, 2, 2], [1.0, 2.0, 3.0, 4.0]; dodge = [1, 2, 1, 2], color = [:red, :blue, :red, :blue])))
+    push!(
+        out, :mixed_bars => a -> (
+            barplot!(a, [1, 1, 2, 2], [1, 2, 3, 4]; stack = [1, 2, 1, 2], color = [1, 2, 1, 2]);
+            barplot!(a, [1, 1, 2, 2], [1.0, 2.0, 3.0, 4.0]; dodge = [1, 2, 1, 2], color = [:red, :blue, :red, :blue])
+        )
+    )
     push!(out, :mixed_rules => a -> (hlines!(a, [1, 2]); vlines!(a, [1, 2]; linestyle = :dash); hlines!(a, [1.0, 2.0]; color = [:red, :blue]); errorbars!(a, 1:n, 1:n, fill(0.5, n)); text!(a, 1:2, 1:2; text = ["a", "b"])))
     push!(out, :mixed_intervals => a -> (heatmap!(a, 0 .. 1, 0 .. 1, rand(n, n)); image!(a, 0 .. 1, 0 .. 1, rand(n, n)); contour!(a, 0 .. 1, 0 .. 1, rand(n, n)); heatmap!(a, rand(1:5, n, n)); image!(a, [RGBf(0, 0, 0) for _ in 1:n, _ in 1:n])))
     return out
@@ -107,8 +114,10 @@ end
 function blocks(out)
     f = Figure(; size = (900, 700), fontsize = 14, backgroundcolor = :white, figure_padding = 10)
     x = collect(0:0.1:10)
-    a = Axis(f[1, 1]; title = "t", subtitle = "s", xlabel = "x", ylabel = L"y^2", xscale = identity, yscale = log10,
-        limits = (0, 10, 1.0e-2, 10), xticks = 0:2:10, xtickformat = v -> string.(v), aspect = 1, xgridvisible = false)
+    a = Axis(
+        f[1, 1]; title = "t", subtitle = "s", xlabel = "x", ylabel = L"y^2", xscale = identity, yscale = log10,
+        limits = (0, 10, 1.0e-2, 10), xticks = 0:2:10, xtickformat = v -> string.(v), aspect = 1, xgridvisible = false
+    )
     l1 = lines!(a, x, x .+ 1; label = "a")
     s1 = scatter!(a, x, x .+ 2; label = "b")
     axislegend(a; position = :rb)
@@ -153,10 +162,12 @@ end
 function standalone(T)
     x = collect(T, range(0, 10, 50))
     fig, ax, pl = lines(x, T.(sin.(x)); color = :red, axis = (title = "a", xlabel = "x"), figure = (size = (600, 400),), label = "l")
-    for f in (() -> scatter(x, x), () -> scatter(1:50, x), () -> lines(1:50, x), () -> lines(x), () -> heatmap(x * x'),
+    for f in (
+            () -> scatter(x, x), () -> scatter(1:50, x), () -> lines(1:50, x), () -> lines(x), () -> heatmap(x * x'),
             () -> surface(x, x, x * x'), () -> hist(x), () -> barplot(1:50, x), () -> contourf(x, x, x * x'),
             () -> lines(x, x, x), () -> scatter(x, x, x), () -> surface(x, x, x * x'; axis = (type = Axis3, azimuth = 0.5)), () -> scatterlines(x, x),
-            () -> lines(0 .. 3, sin), () -> mesh(Sphere(Point3f(0, 0, 0), 1.0f0)))
+            () -> lines(0 .. 3, sin), () -> mesh(Sphere(Point3f(0, 0, 0), 1.0f0)),
+        )
         f()
     end
     return fig
@@ -263,8 +274,10 @@ function run(out)
         heatmap!(p, 0 .. 2pi, 0 .. 1, rand(20, 20))
         gl(f)
     end
-    for s in (() -> gl(blocks(out)), () -> gl(standalone(Float64)), () -> gl(standalone(Float32)), () -> gl(updates(out)), () -> gl(demo_recipe()), () -> gl(custom_types()), themes,
-            () -> close(display(lines(1:3, 1:3); visible = false)))
+    for s in (
+            () -> gl(blocks(out)), () -> gl(standalone(Float64)), () -> gl(standalone(Float32)), () -> gl(updates(out)), () -> gl(demo_recipe()), () -> gl(custom_types()), themes,
+            () -> close(display(lines(1:3, 1:3); visible = false)),
+        )
         try_step(s, s)
     end
     CM.activate!()

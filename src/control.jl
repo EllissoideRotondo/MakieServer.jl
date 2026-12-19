@@ -1,16 +1,18 @@
 "Return the Unix socket path of the server; `MAKIESERVER_SOCKET` overrides it."
-socket_path() = get(ENV, "MAKIESERVER_SOCKET",
-    joinpath(private_directory(), "makieserver-$(VERSION.major).$(VERSION.minor).sock"))
+socket_path() = get(
+    ENV, "MAKIESERVER_SOCKET",
+    joinpath(private_directory(), "makieserver-$(VERSION.major).$(VERSION.minor).sock")
+)
 # Both sides deserialize what they read, so the socket is never in a directory of all users.
 private_directory() = get(() -> mkpath(joinpath(first(DEPOT_PATH), "makieserver")), ENV, "XDG_RUNTIME_DIR")
 
 try_connect(path) =
-    try
-        ispath(path) ? connect(path) : nothing
-    catch e
-        e isa Base.IOError || rethrow()
-        nothing
-    end
+try
+    ispath(path) ? connect(path) : nothing
+catch e
+    e isa Base.IOError || rethrow()
+    nothing
+end
 
 hello(kind::Symbol) = (kind, getpid(), PROTOCOL, rand(UInt))
 
@@ -36,10 +38,12 @@ function server_environment()
     server = joinpath(root, "server")
     mkpath(env)
     open(project, "w") do io
-        TOML.print(io, Dict(
-            "deps" => Dict("MakieServer" => uuid(root), "MakieServerHost" => uuid(server)),
-            "sources" => Dict("MakieServer" => Dict("path" => root), "MakieServerHost" => Dict("path" => server)),
-        ))
+        TOML.print(
+            io, Dict(
+                "deps" => Dict("MakieServer" => uuid(root), "MakieServerHost" => uuid(server)),
+                "sources" => Dict("MakieServer" => Dict("path" => root), "MakieServerHost" => Dict("path" => server)),
+            )
+        )
     end
     return env
 end
@@ -72,12 +76,15 @@ function start()
         process_exited(proc) && error("the Makie server did not start; see $log")
         sleep(0.05)
     end
+    return
 end
 
 """
     MakieServer.status()
 
-Return the state of the server as a named tuple, or `nothing` if no server runs.
+Return the state of the server as a named tuple, or `nothing` if no server runs. The fields
+are `pid`, `ram_mb`, `sessions`, `objects` (held for all sessions), `makie` and `julia` (the
+versions), `windows` (open windows) and `uptime_s`.
 """
 status() = request(:status)
 
@@ -97,7 +104,11 @@ function stop()
     return nothing
 end
 
-"Stop the server and start it again."
+"""
+    MakieServer.restart()
+
+Stop the server, which closes the windows of every session, and start it again.
+"""
 restart() = (stop(); start())
 
 # The stand-in module the user loaded decides the first back end; `activate!` changes it.
@@ -119,8 +130,10 @@ function open_connection(path, backend::Symbol)
     send(events, (:events, getpid(), PROTOCOL, key))
     reply = receive(main)
     reply[1] === :ret || error(reply[2])
-    return Connection(main, events, ReentrantLock(), Dict(0 => conversion_hook), WeakKeyDict(), Dict(),
-        ReleaseQueue(), ReleaseQueue(), 0, nothing)
+    return Connection(
+        main, events, ReentrantLock(), Dict(0 => conversion_hook), WeakKeyDict(), Dict(),
+        ReleaseQueue(), ReleaseQueue(), 0, nothing
+    )
 end
 
 function connection()

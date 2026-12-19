@@ -1,12 +1,16 @@
 # Regenerate src/names.jl from the Makie version in this environment.
 using GLMakie
 const M = GLMakie.Makie
-skip = Set([:plot!, :save, :record, :lift, :on, :off, :onany, :Observable, :recipe, :Makie, :eval, :include,
-    :LaTeXString, :latexstring, :RGBf, :RGBAf, :wait, :release!,
-    :Point, :Vec, :Point2, :Point3, :Point2f, :Point3f, :Point2d, :Point3d, :Point4f,
-    :Vec2, :Vec3, :Vec4, :Vec2f, :Vec3f, :Vec4f, :Vec2d, :Vec3d,
-    :convert_arguments, :convert_single_argument, :plottype, :used_attributes, :conversion_trait, :expand_dimensions,
-    :SpecApi, :PlotSpec, :BlockSpec, :GridLayoutSpec, :Plot, :Automatic, :automatic, :Observables])
+skip = Set(
+    [
+        :plot!, :save, :record, :lift, :on, :off, :onany, :Observable, :recipe, :Makie, :eval, :include,
+        :LaTeXString, :latexstring, :RGBf, :RGBAf, :wait, :release!,
+        :Point, :Vec, :Point2, :Point3, :Point2f, :Point3f, :Point2d, :Point3d, :Point4f,
+        :Vec2, :Vec3, :Vec4, :Vec2f, :Vec3f, :Vec4f, :Vec2d, :Vec3d,
+        :convert_arguments, :convert_single_argument, :plottype, :used_attributes, :conversion_trait, :expand_dimensions,
+        :SpecApi, :PlotSpec, :BlockSpec, :GridLayoutSpec, :Plot, :Automatic, :automatic, :Observables,
+    ]
+)
 is_plot(v) = v isa UnionAll && v !== M.Plot && v <: M.Plot && Base.unwrap_unionall(v) isa DataType && Base.unwrap_unionall(v).parameters[1] isa Function
 is_trait(v) = v isa Type && v <: M.ConversionTrait
 defined(f) = [n for n in names(M; all = true) if !occursin('#', string(n)) && isdefined(M, n) && f(getfield(M, n))]
@@ -29,8 +33,10 @@ end
 exported = sort(filter(usable, names(M)))
 internal = sort(setdiff(filter(usable, names(M; all = true, imported = true)), exported))
 types = [n for n in [exported; internal] if is_concrete(n, getfield(M, n))]
-groups = [(n, [t for t in types if getfield(M, t) <: getfield(M, n)], M.Plot <: getfield(M, n))
-          for n in [exported; internal] if is_group(getfield(M, n))]
+groups = [
+    (n, [t for t in types if getfield(M, t) <: getfield(M, n)], M.Plot <: getfield(M, n))
+        for n in [exported; internal] if is_group(getfield(M, n))
+]
 filter!(g -> !isempty(g[2]) || g[3], groups)
 stubs = setdiff([exported; internal], types, first.(groups))
 enums(m) = (m, [Symbol(i) for T in filter(T -> T isa Type && T <: Enum, [getfield(m, n) for n in names(m; all = true) if isdefined(m, n)]) for i in instances(T)])

@@ -75,7 +75,7 @@ Base.getproperty(::SpecApiType, name::Symbol) = (args...; kw...) -> Spec(name, a
 
 "Stand-in for the hook of `ComputePipeline`; a new object from the session always converts again."
 module ComputePipeline
-is_same(@nospecialize(a), @nospecialize(b)) = false
+    is_same(@nospecialize(a), @nospecialize(b)) = false
 end
 
 # A Makie extension of another package is included in the module `m` with its imports changed:

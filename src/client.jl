@@ -118,55 +118,55 @@ function encode_array(c::Connection, @nospecialize(x::AbstractArray))
 end
 
 encode(c::Connection, @nospecialize(x)) =
-    if plain(typeof(x))
-        x
-    elseif x isa Spec
-        SpecRef(x.name, Any[encode(c, a) for a in x.args], Pair{Symbol, Any}[k => encode(c, v) for (k, v) in x.kws])
-    elseif x isa Type && x <: Plot
-        encode_plot_type(c, x)
-    elseif x isa Type && (name = makie_type(x)) !== nothing
-        Stub(:Makie, name)
-    elseif (S = stand_in(typeof(x))) !== nothing
-        to_stand_in(S, x)
-    elseif x isa Handle
-        getfield(x, :conn) === c || error("this object belongs to a Makie server that has stopped")
-        HandleRef(getfield(x, :id), :none, false)
-    elseif x isa Stub
-        x
-    elseif x isa Array && isconcretetype(eltype(x)) && plain(eltype(x))
-        x
-    elseif x isa AbstractObservable
-        obs_ref(c, x)
-    elseif x isa Union{Tuple, NamedTuple}
-        map(y -> encode(c, y), x)
-    elseif x isa Pair
-        encode(c, x.first) => encode(c, x.second)
-    elseif x isa AbstractArray
-        encode_array(c, x)
-    elseif x isa Base.Generator
-        encode(c, collect(x))
-    elseif x isa AbstractDict
-        Dict{Any, Any}(encode(c, k) => encode(c, v) for (k, v) in x)
-    elseif x isa Function
-        is_base_function(x) ? x : FnRef(register_fn!(c, x))
-    elseif x isa Type && from_base(x) || x isa Colon || x isa Regex
-        x
-    else
-        foreign(c, x)
-    end
+if plain(typeof(x))
+    x
+elseif x isa Spec
+    SpecRef(x.name, Any[encode(c, a) for a in x.args], Pair{Symbol, Any}[k => encode(c, v) for (k, v) in x.kws])
+elseif x isa Type && x <: Plot
+    encode_plot_type(c, x)
+elseif x isa Type && (name = makie_type(x)) !== nothing
+    Stub(:Makie, name)
+elseif (S = stand_in(typeof(x))) !== nothing
+    to_stand_in(S, x)
+elseif x isa Handle
+    getfield(x, :conn) === c || error("this object belongs to a Makie server that has stopped")
+    HandleRef(getfield(x, :id), :none, false)
+elseif x isa Stub
+    x
+elseif x isa Array && isconcretetype(eltype(x)) && plain(eltype(x))
+    x
+elseif x isa AbstractObservable
+    obs_ref(c, x)
+elseif x isa Union{Tuple, NamedTuple}
+    map(y -> encode(c, y), x)
+elseif x isa Pair
+    encode(c, x.first) => encode(c, x.second)
+elseif x isa AbstractArray
+    encode_array(c, x)
+elseif x isa Base.Generator
+    encode(c, collect(x))
+elseif x isa AbstractDict
+    Dict{Any, Any}(encode(c, k) => encode(c, v) for (k, v) in x)
+elseif x isa Function
+    is_base_function(x) ? x : FnRef(register_fn!(c, x))
+elseif x isa Type && from_base(x) || x isa Colon || x isa Regex
+    x
+else
+    foreign(c, x)
+end
 
 decode(c::Connection, @nospecialize(x)) =
-    if x isa HandleRef
-        handle_type(x)(Internal(), x.id, c)
-    elseif x isa Union{ForeignRef, FnRef}
-        c.fns[x.id]
-    elseif x isa Stub && x.mod === :PlotType
-        plot_type(x.name)
-    elseif x isa Tuple && !plain(typeof(x))
-        map(y -> decode(c, y), x)
-    else
-        x
-    end
+if x isa HandleRef
+    handle_type(x)(Internal(), x.id, c)
+elseif x isa Union{ForeignRef, FnRef}
+    c.fns[x.id]
+elseif x isa Stub && x.mod === :PlotType
+    plot_type(x.name)
+elseif x isa Tuple && !plain(typeof(x))
+    map(y -> decode(c, y), x)
+else
+    x
+end
 
 function run_callback(c::Connection, msg)
     try
@@ -196,7 +196,7 @@ const NO_KW = Pair{Symbol, Any}[]
 "Call `mod.name` in the server and return its result, serving nested callbacks meanwhile."
 function rpc(mod::Symbol, name::Symbol, args::Vector{Any}, kws::Vector{Pair{Symbol, Any}} = NO_KW)
     c = connection()
-    GC.@preserve args kws @lock c.lock begin
+    return GC.@preserve args kws @lock c.lock begin
         released = drain!(c.released)        # before encoding: no id below can be in it
         released_obs = drain!(c.released_obs)
         eargs = Any[encode(c, a) for a in args]

@@ -9,7 +9,7 @@ function step(f, n)
     catch e
         println(n, " ERROR ", first(sprint(showerror, e), 900))
     end
-    println("TIME ", n, " ", round(t; digits = 3))
+    return println("TIME ", n, " ", round(t; digits = 3))
 end
 step("phase") do
     f = Figure(size = (900, 400)); a = Axis(f[1, 1]; title = "Duffing", xticks = -2:1:2, xminorticksvisible = true)
@@ -44,4 +44,4 @@ step("timeseries") do
         band!(a, n, fill(-2, 201), fill(3, 201); color = (:orange, 0.2)); vspan!(a, 50, 80; color = (:red, 0.1)); f
     end
 end
-println("TOTAL ", round((time_ns() - t0) / 1e9; digits = 2))
+println("TOTAL ", round((time_ns() - t0) / 1.0e9; digits = 2))
