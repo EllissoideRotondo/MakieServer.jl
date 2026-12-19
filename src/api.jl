@@ -121,9 +121,45 @@ macro lift(ex)
     return :($lift($(esc(Expr(:->, Expr(:tuple, names...), body))), $(map(esc, obs)...)))
 end
 
-macro colorant_str(s)
-    return :(rpc(:Server, :colorant, Any[$s]))
+function extract_expr(f, plot, names)
+    Meta.isexpr(names, :tuple) || throw(ArgumentError("expected a tuple of attribute names, got $names"))
+    source = gensym(:plot)
+    values = [:($(esc(n)) = $f($source, $(QuoteNode(n)))) for n in names.args]
+    return Expr(:block, :($source = $(esc(plot))), values..., esc(names))
 end
+extract_value(x, key) = getfield(x, key)
+extract_value(x::Union{Handle, AbstractDict}, key) = to_plain(x[key])
+to_plain(x) = x isa Union{AbstractObservable, ServerObservable} ? x[] : x
+converted_attribute(x, key) = rpc(:Makie, :get_attribute, Any[x, key])
+
+"""
+    @extract plot (a, b)
+
+Assign the attributes `a` and `b` of `plot` to variables of the same names.
+"""
+macro extract(plot, names)
+    return extract_expr(getindex, plot, names)
+end
+
+"""
+    @extractvalue plot (a, b)
+
+Assign the current values of the attributes `a` and `b` of `plot` to variables of the same names.
+"""
+macro extractvalue(plot, names)
+    return extract_expr(extract_value, plot, names)
+end
+
+"""
+    @get_attribute plot (a, b)
+
+Like [`@extractvalue`](@ref), with each value converted as Makie converts it for drawing: a
+color name becomes an `RGBAf`.
+"""
+macro get_attribute(plot, names)
+    return extract_expr(converted_attribute, plot, names)
+end
+
 
 save(path::AbstractString, @nospecialize(x); kw...) = rpc(:Makie, :save, Any[abspath(path), x], kwvector(kw))
 function record(@nospecialize(f), fig, path::AbstractString, iter...; kw...)

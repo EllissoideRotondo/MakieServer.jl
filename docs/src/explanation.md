@@ -18,7 +18,7 @@ Each session has its own current figure, theme and back end. The server handles 
 
 ## Limits
 
-- MakieServer does not load GeometryBasics or Colors, so it has its own `Point2f`, `RGBf` and `@colorant_str`. A script that also loads one of these packages must qualify the shared names, for example `import GeometryBasics as GB`. Plots accept the values of both. Functions of Colors, such as `red`, do not accept the `RGBf` of MakieServer.
+- MakieServer does not load GeometryBasics, which would make each script start more slowly, so it has its own `Point` and `Vec` types. A script that also loads GeometryBasics must qualify the shared names, for example `import GeometryBasics as GB`. Plots accept the values of both, and an extension lets the constructors and the common functions of GeometryBasics accept the points of MakieServer, as in `GB.Polygon(points)`.
 - Every property access is a message to the server, about 30 µs each. Pass arrays, not loops over single points.
 - The attribute block of `@recipe` can use only Makie names and literals.
 - Makie does not choose the axis type for an array type of the session; pass, for example, `axis = (; type = Axis3)`.

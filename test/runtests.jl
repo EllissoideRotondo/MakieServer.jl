@@ -1,6 +1,7 @@
 # Runs a private server. Two sessions are two connections of this process.
 using Aqua, Test
-import ColorTypes, GeometryBasics as GB, StaticArraysCore
+import ColorTypes, Colors, GeometryBasics as GB, StaticArraysCore
+using Colors: @colorant_str        # must not clash with the name that GLMakie exports
 ENV["MAKIESERVER_SOCKET"] = tempname()
 using MakieServer.GLMakie
 import MakieServer.CairoMakie
@@ -194,6 +195,23 @@ try
             @test menu.selection[] == ("b" => a)
             @test merge(Attributes(a = 1), Attributes(b = 2)).b[] == 2
         end
+        @testset "colors are those of Colors" begin
+            @test RGBAf === Colors.RGBA{Float32} && colorant"red" == Colors.RGB(1, 0, 0)
+            f, a, p = scatter(1:2; color = [RGBf(1, 0, 0), RGBf(0, 1, 0)])
+            @test Colors.green.(p.color[]) == [0, 1]
+            @test scatter(1:2; color = colorant"blue").plot.color[] == RGBAf(0, 0, 1, 1)
+        end
+        @testset "points in GeometryBasics" begin
+            corners = [Point2f(0, 0), Point2f(1, 0), Point2f(1, 1)]
+            face = [GB.TriangleFace(1, 2, 3)]
+            @test GB.Rect(corners) == GB.Rect2f(0, 0, 1, 1)
+            @test GB.Circle(Point2f(1, 2), 1.0f0) == GB.Circle(GB.Point2f(1, 2), 1.0f0)
+            @test GB.area(corners, face) == 0.5
+            @test Point2f(0.5, 0.5) in GB.Rect2f(0, 0, 1, 1)
+            @test GB.connect(corners, face) == GB.connect(GB.Point2f.(corners), face)
+            @test poly(GB.Polygon(corners)).plot isa Poly
+            @test mesh(GB.Mesh(corners, face)).plot isa Mesh
+        end
         @testset "types of Makie's dependencies" begin
             red = ColorTypes.RGB(1.0, 0.0, 0.0)
             f, a, l = lines([StaticArraysCore.SVector(1.0, 2.0), StaticArraysCore.SVector(3.0, 4.0)]; color = red)
@@ -268,6 +286,19 @@ try
             @test a.finallimits[].widths[1] >= 50
             @test last(marked(1:3, 2:4).plot.points[]) == Point2f(3, 4)
             @test Makie.data_limits(p).widths[1] == 2        # not the method of `boundingbox`
+        end
+        @testset "attributes of a recipe" begin
+            f, a, p = lines(1:3; color = :red, linewidth = 4)
+            @extract p (color, linewidth)
+            p.linewidth = 5
+            @test (color[], linewidth[]) == (RGBAf(1, 0, 0, 1), 5)
+            @test (@extractvalue p (color, linewidth)) == (RGBAf(1, 0, 0, 1), 5)
+            @test (@get_attribute p (color,)) == (RGBAf(1, 0, 0, 1),)
+            @test color == RGBAf(1, 0, 0, 1)
+        end
+        @testset "PlotSpec" begin
+            f, a, p = plot(PlotSpec(:Lines, 1:3, [1, 4, 9]; color = :red))
+            @test p isa Plot && !isempty(repr(MIME"image/png"(), f))
         end
         @testset "extensions of a package" begin
             MS.load_extension(RecipePackage)

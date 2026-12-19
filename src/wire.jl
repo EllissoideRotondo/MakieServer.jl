@@ -111,19 +111,8 @@ const Vec4f = Vec{4, Float32}
 const Vec2d = Vec{2, Float64}
 const Vec3d = Vec{3, Float64}
 
-struct RGBf
-    r::Float32
-    g::Float32
-    b::Float32
-end
-struct RGBAf
-    r::Float32
-    g::Float32
-    b::Float32
-    alpha::Float32
-end
-RGBAf(r, g, b) = RGBAf(r, g, b, 1)
-RGBAf(c::RGBf, a = 1) = RGBAf(c.r, c.g, c.b, a)
+const RGBf = RGB{Float32}
+const RGBAf = RGBA{Float32}
 
 from_base(T) = Base.moduleroot(parentmodule(T)) in (Base, Core)
 is_base_function(@nospecialize(f)) =

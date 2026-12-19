@@ -137,14 +137,8 @@ function plot_type(s::Session, name::Symbol)
 end
 client_type(::Type{Makie.Point{N, T}}) where {N, T} = MS.Point{N, T}
 client_type(::Type{Makie.Vec{N, T}}) where {N, T} = MS.Vec{N, T}
-client_type(::Type{Makie.RGBf}) = MS.RGBf
-client_type(::Type{Makie.RGBAf}) = MS.RGBAf
 server_type(::Type{MS.Point{N, T}}) where {N, T} = Makie.Point{N, T}
 server_type(::Type{MS.Vec{N, T}}) where {N, T} = Makie.Vec{N, T}
-server_type(::Type{MS.RGBf}) = Makie.RGBf
-server_type(::Type{MS.RGBAf}) = Makie.RGBAf
-const ClientBits = Union{MS.FixedVec, MS.RGBf, MS.RGBAf}
-const ServerBits = Union{SmallVec, Makie.RGBf, Makie.RGBAf}
 recast(T, x) = only(reinterpret(T, [x]))
 
 function remote_handle(s::Session, @nospecialize(x))
@@ -154,7 +148,7 @@ function remote_handle(s::Session, @nospecialize(x))
 end
 
 encode(s::Session, @nospecialize(x)) =
-if x isa ServerBits && isconcretetype(typeof(x))
+if x isa SmallVec && isconcretetype(typeof(x))
     recast(client_type(typeof(x)), x)
 elseif x isa Foreign && x.session === s
     MS.ForeignRef(x.id, x.type)
@@ -178,7 +172,7 @@ elseif x isa Function && MS.is_base_function(x)
     x
 elseif x isa Enum && parentmodule(typeof(x)) in ENUM_MODULES
     MS.EnumValue(nameof(parentmodule(typeof(x))), Symbol(x))
-elseif x isa Array && isconcretetype(eltype(x)) && eltype(x) <: ServerBits
+elseif x isa Array && isconcretetype(eltype(x)) && eltype(x) <: SmallVec
     collect(reinterpret(client_type(eltype(x)), x))
 elseif x isa Array && isconcretetype(eltype(x)) && MS.plain(eltype(x))
     x
@@ -191,9 +185,9 @@ module_named(m::Symbol) = m === :Makie ? Makie : m === :GLMakie ? GLMakie : m ==
 decode(s::Session, @nospecialize(x)) =
 if x isa MS.HandleRef
     s.objs[x.id]
-elseif x isa ClientBits
+elseif x isa MS.FixedVec
     recast(server_type(typeof(x)), x)
-elseif x isa Array && isconcretetype(eltype(x)) && eltype(x) <: ClientBits
+elseif x isa Array && isconcretetype(eltype(x)) && eltype(x) <: MS.FixedVec
     collect(reinterpret(server_type(eltype(x)), x))
 elseif x isa MS.ObsRef
     session_observable(s, x)
@@ -455,8 +449,6 @@ function server_call(s::Session, name::Symbol, args, kws)
         return collect(Symbol, propertynames(args[1]))
     elseif name === :plotargs
         return Tuple(args[1].converted[])
-    elseif name === :colorant
-        return Makie.to_color(args[1])
     elseif name === :activate
         module_named(args[1]).activate!(; kws...)
         return nothing
