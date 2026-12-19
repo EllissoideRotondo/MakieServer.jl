@@ -1,9 +1,13 @@
 # Runs a private server. Two sessions are two connections of this process.
 using Aqua, Test
+import ColorTypes, GeometryBasics as GB, StaticArraysCore
 ENV["MAKIESERVER_SOCKET"] = tempname()
 using MakieServer.GLMakie
 import MakieServer.CairoMakie
 import MakieServer as MS
+pushfirst!(LOAD_PATH, joinpath(@__DIR__, "RecipePackage"))
+import RecipePackage, TOML
+popfirst!(LOAD_PATH)
 
 @recipe TestPair (xs, ys) begin
     "Color of the line."
@@ -13,6 +17,17 @@ function Makie.plot!(p::TestPair)
     lines!(p, p.xs, @lift(2 .* $(p.ys)); color = p.color)
     return p
 end
+
+# The methods that a package can add for the plots and the arguments of its recipe.
+@recipe Doubled (xs,) begin end
+Makie.plot!(p::Doubled) = (lines!(p, p.xs); scatter!(p, p.xs); p)
+Makie.convert_arguments(::Type{<:Doubled}, x::AbstractVector{<:Real}) = (Point2f.(x, 2 .* x),)
+Makie.legendelements(p::Doubled, legend) = Makie.legendelements(p.plots[1], legend)
+Makie.boundingbox(::Doubled, space::Symbol = :data) = Rect3d(Point3d(0, 0, 0), Vec3d(50, 50, 0))
+Makie.preferred_axis_type(::Doubled) = Axis3
+@recipe Marked (points,) begin end
+Makie.conversion_trait(::Type{<:Marked}) = PointBased()
+Makie.plot!(p::Marked) = (scatter!(p, p.points); p)
 
 struct Unsendable
     x::Int
@@ -77,10 +92,27 @@ try
             @test_throws MS.MakieServerError lines!(a, 1:3; nonsense = 1)
             @test a.title[] == "u"       # the connection survives errors
         end
+        @testset "points are values" begin
+            p = Point2f(1, 2)
+            @test p .+ 1 === Point2f(2, 3) && Vec2f(1, 2) .* p === Point2f(1, 4)
+            @test p .* [1 2] == [1 2; 2 4]
+            @test string.(p) == ["1.0", "2.0"]
+            @test isnan(Point2f(NaN, 1)) && !isfinite(Point2f(Inf, 1))
+            @test rand(Point2f, 3) isa Vector{Point2f} && randn(Vec3f) isa Vec3f
+        end
         @testset "package quality" begin
             Aqua.test_all(MS)
             @test isempty(Docs.undocumented_names(MS))
         end
+        @testset "server environment follows the dependencies" begin
+            ready = tempname()
+            @test !MS.installed(ready)
+            touch(ready)
+            @test MS.installed(ready)
+            run(`touch -d @0 $ready`)
+            @test !MS.installed(ready)
+        end
+
         @testset "handles have Makie's types" begin
             f, a, l = lines(1:3, 1:3)
             b = Button(f[2, 1])
@@ -111,6 +143,91 @@ try
             events(f).mousebutton[] = Makie.MouseButtonEvent(Mouse.left, Mouse.press)
             @test hit[] == (Mouse.left, Mouse.press)
         end
+        @testset "observables of the server" begin
+            f, a, l = lines(1:3, 1:3)
+            slider = Slider(f[2, 1]; range = 1:10)
+            twice = map(x -> 2x, slider.value)
+            sum = map(+, Observable(100), slider.value)
+            mapped, linked = Observable(0), Observable(0)
+            map!(x -> 3x, mapped, slider.value)
+            connect!(linked, slider.value)
+            seen = Int[]
+            see(x) = push!(seen, x)
+            first_listener = on(see, slider.value)
+            slider.value[] = 5
+            @test (twice[], sum[], mapped[], linked[]) == (10, 105, 15, 5)
+            @test off(first_listener)
+            slider.value[] = 6
+            on(see, slider.value)
+            slider.value[] = 7
+            @test off(slider.value, see) && !off(slider.value, see)
+            slider.value[] = 8
+            @test seen == [5, 7]
+        end
+        @testset "the server changes an observable of the session" begin
+            color = Observable{Any}(:red)
+            clamped = Observable{Any}(1)
+            on(x -> x > 3 && (clamped[] = 3), clamped)
+            attributes = Attributes(; color, clamped)
+            attributes.color = :blue
+            attributes.clamped = 9
+            @test color[] == :blue
+            @test clamped[] == 3 && attributes.clamped[] == 3
+            color[] = (:red, 0.5)
+            @test attributes.color[] == (:red, 0.5)
+        end
+        @testset "handles in collections and broadcasts" begin
+            f = Figure()
+            a, b = Axis(f[1, 1]), Axis(f[1, 2])
+            @test only(unique([a, f.content[1]])) == a
+            @test length(lines!.(a, [[1, 2], [3, 4]])) == 2
+            @test length(hidedecorations!.(f.content)) == 2
+            @test a.xscale[] === identity
+            resize!(f, 300, 200)
+            @test size(f.scene) == (300, 200)
+            @test first(reverse(f.content)) == b
+            @test get(() -> 9, Attributes(a = 1), :b) == 9
+            @test Rect2f(0, 0, 1, 1) ≈ Rect2f(0, 0, 1, 1)
+            @test all(c -> c isa RGBAf, identity.(Makie.colorbuffer(f)))
+            menu = Menu(f[2, 1]; options = ["a" => 1, "b" => a])
+            menu.i_selected[] = 2
+            @test menu.selection[] == ("b" => a)
+            @test merge(Attributes(a = 1), Attributes(b = 2)).b[] == 2
+        end
+        @testset "types of Makie's dependencies" begin
+            red = ColorTypes.RGB(1.0, 0.0, 0.0)
+            f, a, l = lines([StaticArraysCore.SVector(1.0, 2.0), StaticArraysCore.SVector(3.0, 4.0)]; color = red)
+            @test l.color[] == RGBAf(1, 0, 0, 1)
+            @test last(l[1][]) == Point2f(3, 4)
+            @test last(scatter!(a, GB.Point2f[(1, 2), (5, 6)]; color = [(red, 0.5), (red, 1.0)])[1][]) == Point2f(5, 6)
+            @test poly!(a, GB.Rect(0, 0, 1, 1)) isa Poly
+            image!(a, fill(red, 2, 2))
+            @test !isempty(repr(MIME"image/png"(), f))
+            menu = Menu(f[2, 1]; options = zip(["sin", "cos"], [sin, cos]))
+            menu.i_selected[] = 2
+            @test menu.selection[] === cos
+        end
+        @testset "interrupted calls" begin
+            f = Figure(; figure_padding = 7)
+            nap(_ = 1) = MS.rpc(:Base, :sleep, Any[0.3])
+            for body in (nap, () -> MS.rpc(:Base, :foreach, Any[nap, 1:1]))
+                call = @async body()
+                @test eventually(() -> MS.CONN[].active > 0)
+                sleep(0.1)
+                schedule(call, InterruptException(); error = true)
+                @test_throws TaskFailedException wait(call)
+                @test f.scene isa Scene
+            end
+        end
+        @testset "a failed call loses no release" begin
+            c = MS.connection()
+            GC.gc()
+            Makie.theme(:fontsize)
+            push!(c.released.ids, 0)
+            stopped = MS.Connection(c.main, c.events, ReentrantLock(), Dict(), WeakKeyDict(), Dict(), MS.ReleaseQueue(), MS.ReleaseQueue())
+            @test_throws "has stopped" display(MS.Handle{:Figure}(MS.Internal(), 1, stopped))
+            @test 0 in c.released.ids
+        end
         @testset "mouse input" begin
             f = Figure()
             b = Button(f[1, 1]; label = "go")
@@ -129,7 +246,39 @@ try
             f, a, p = testpair([1.0, 2.0], [1.0, 2.0]; color = :red)
             @test last(p.plots[1][1][])[2] ≈ 4
             @test p isa TestPair && p isa Makie.AbstractPlot
+            # A collection in the server must not release the recipe.
+            for _ in 1:2
+                MS.rpc(:Base, :foreach, Any[GC.gc, (true,)])
+                Makie.theme(:fontsize)
+            end
+            @test testpair!(a, [1.0, 2.0], [1.0, 2.0]) isa TestPair
         end
+        @testset "methods for a recipe" begin
+            x = Observable([1.0, 2.0])
+            @test doubled(x).axis isa Axis3
+            f = Figure()
+            a = Axis(f[1, 1])
+            p = doubled!(a, x; label = "d")
+            @test last(p.xs[]) == Point2f(2, 4)
+            x[] = [1.0, 2.0, 3.0]
+            @test last(p.xs[]) == Point2f(3, 6)
+            legend = axislegend(a)
+            @test length(only(only(legend.entrygroups[])[2]).elements) == 1
+            autolimits!(a)
+            @test a.finallimits[].widths[1] >= 50
+            @test last(marked(1:3, 2:4).plot.points[]) == Point2f(3, 4)
+            @test Makie.data_limits(p).widths[1] == 2        # not the method of `boundingbox`
+        end
+        @testset "extensions of a package" begin
+            MS.load_extension(RecipePackage)
+            fig, ax, p = RecipePackage.bandplot([1, 2], [3, 4])
+            @test p isa Plot
+            @test RecipePackage.bandplot!(ax, [1, 2], [3, 4]; width = 5).width[] == 5
+            @test RecipePackage.levels([1.0, 2.0], [1.0, 2.0], [1.0 1.0; 2.0 2.0]) == [1.5]
+            @test RecipePackage.title() == "a = 1\n"
+            @test_throws ArgumentError MS.load_extension(Test)
+        end
+
         @testset "types of the session" begin
             a = Track([1, 2, 3], [1, 2, 3])
             f, ax, p = plot(a; scale = 2)

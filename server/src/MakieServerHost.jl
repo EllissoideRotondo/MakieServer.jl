@@ -25,6 +25,8 @@ mutable struct Session
     depth::Int                          # nested calls in progress
     closed::Bool
     next::Int
+    incoming::Any                       # (id, value) of an observable that the session is setting
+    hooks::Vector{Symbol}               # see `plot_hook`
     # Makie keeps the following per process; `enter!` installs them per session.
     figure::Any
     backend::Module
@@ -66,8 +68,37 @@ function release_later(f::Foreign)
 end
 Base.show(io::IO, f::Foreign) = print(io, f.type, " (in the session)")
 
-# Both refer to an object of the session, so a copy is the same reference.
-Base.deepcopy_internal(x::Union{RemoteFn, Foreign}, ::IdDict) = x
+"Listener that tells the session about a change of its observable `id` by the server."
+struct Forward <: Function
+    session::Session
+    id::Int
+end
+(f::Forward)(@nospecialize(v)) =
+    f.session.incoming === (f.id, v) ? nothing : callback(f.session, MS.SET_OBSERVABLE, (f.id, v))
+
+# These refer to an object of the session, so a copy is the same reference.
+Base.deepcopy_internal(x::Union{RemoteFn, Foreign, Forward}, ::IdDict) = x
+
+function session_observable(s::Session, x::MS.ObsRef)
+    return get!(s.obs, x.id) do
+        v = decode(s, x.val)
+        o = x.any ? Observables.Observable{Any}(v) : Observables.Observable(v)
+        Observables.on(Forward(s, x.id), o)
+        o
+    end
+end
+function set_observable!(s::Session, id::Int, @nospecialize(v))
+    o = get(s.obs, id, nothing)
+    o === nothing && return nothing
+    outer = s.incoming
+    s.incoming = (id, v)
+    try
+        o[] = v
+    finally
+        s.incoming = outer
+    end
+    return nothing
+end
 
 function callback(s::Session, id::Int, @nospecialize(args::Tuple))
     s.closed && return nothing
@@ -137,7 +168,13 @@ elseif x isa Makie.ConversionTrait && isdefined(MS, nameof(typeof(x)))
     getglobal(MS, nameof(typeof(x)))()
 elseif x isa Tuple
     map(y -> encode(s, y), x)
+elseif x isa Pair
+    encode(s, x.first) => encode(s, x.second)
 elseif MS.plain(typeof(x))
+    x
+elseif x isa Makie.Colorant
+    encode(s, Makie.RGBAf(x))
+elseif x isa Function && MS.is_base_function(x)
     x
 elseif x isa Enum && parentmodule(typeof(x)) in ENUM_MODULES
     MS.EnumValue(nameof(parentmodule(typeof(x))), Symbol(x))
@@ -159,7 +196,7 @@ elseif x isa ClientBits
 elseif x isa Array && isconcretetype(eltype(x)) && eltype(x) <: ClientBits
     collect(reinterpret(server_type(eltype(x)), x))
 elseif x isa MS.ObsRef
-    get!(() -> Observables.Observable(decode(s, x.val)), s.obs, x.id)
+    session_observable(s, x)
 elseif x isa MS.FnRef
     RemoteFn(s, x.id)
 elseif x isa MS.ForeignRef
@@ -345,25 +382,60 @@ function recipe_module(src::String, name::Symbol)
         Core.eval(m, :(const Makie = $Makie))
         Core.eval(m, :(using .Makie))
         Core.eval(m, restore_doc(Meta.parse(src)))
-        Core.eval(m, :(Makie.plot!(p::$name) = ($remote_plot!($src, p); p)))
+        Core.eval(m, recipe_methods(src, name))
         m
     end
 end
+
+# Makie calls these functions for a plot, or a plot type, whose methods are in the session.
+recipe_methods(src::String, name::Symbol) = quote
+    Makie.plot!(p::$name) = ($remote_plot!($src, p); p)
+    Makie.conversion_trait(P::Type{<:$name}) = $plot_hook(:conversion_trait, nothing, P)
+    Makie.boundingbox(p::$name, space::Symbol = :data) = $plot_hook(:boundingbox, p, p, space)
+    Makie.data_limits(p::$name) = $plot_hook(:data_limits, p, p)
+    Makie.extract_colormap(p::$name) = $plot_hook(:extract_colormap, p, p)
+    Makie.get_plots(p::$name) = $plot_hook(:get_plots, p, p)
+    Makie.legendelements(p::$name, legend) = $plot_hook(:legendelements, p, p, legend)
+    Makie.needs_tight_limits(p::$name) = $plot_hook(:needs_tight_limits, p, p)
+    Makie.preferred_axis_type(p::$name) = $plot_hook(:preferred_axis_type, p, p)
+    Makie.show_data(i::Makie.DataInspector, p::$name, idx) = $plot_hook(:show_data, p, i, p, idx)
+    Makie.show_data(i::Makie.DataInspector, p::$name, idx, source) = $plot_hook(:show_data, p, i, p, idx, source)
+end
+const OWNERS = WeakKeyDict{Any, Session}()      # the session of each recipe plot
+
+"Call `Makie.name(args...)` in the session of the recipe plot `p` if the user defined a method there."
+function plot_hook(name::Symbol, p, @nospecialize(args...))
+    s = p === nothing ? ACTIVE[] : get(OWNERS, p, ACTIVE[])
+    if s !== nothing && name in s.hooks
+        r = callback(s, 0, (name, args, ()))
+        r === MS.NO_METHOD || s.closed || return r
+    end
+    types = map(a -> a isa Makie.Plot ? Makie.Plot : a isa Type ? Type : typeof(a), args)
+    return invoke(getglobal(Makie, name), Tuple{types...}, args...)
+end
+
 function remote_plot!(src::String, p)
     s = ACTIVE[]
-    return RemoteFn(s, s.recipes[src])(p)
+    OWNERS[p] = s
+    return callback(s, s.recipes[src], (p,))        # a `RemoteFn` would release the function
+end
+
+remove_listener(f) = Observables.off(f)
+function remove_listener(x, ids)
+    o = x isa Observables.AbstractObservable ? x : Makie.ComputePipeline.get_observable!(x)
+    i = findfirst(((_, f),) -> f isa RemoteFn && f.id in ids, Observables.listeners(o))
+    return i !== nothing && Observables.off(o, Observables.listeners(o)[i][2])
 end
 
 function server_call(s::Session, name::Symbol, args, kws)
     if name === :setobs
-        o = get(s.obs, args[1], nothing)
-        o === nothing || (o[] = args[2])
-        return nothing
+        return set_observable!(s, args...)
     elseif name === :iterate
         return args[2] == 1 ? iterate(args[1]) : iterate(args...)
     elseif name === :on
-        Observables.on(args[2], args[1]; kws...)
-        return nothing
+        return Observables.on(args[2], args[1]; kws...)
+    elseif name === :off
+        return remove_listener(args...)
     elseif name === :display
         return show_window(s, args...; kws...)
     elseif name === :recipe
@@ -371,6 +443,9 @@ function server_call(s::Session, name::Symbol, args, kws)
     elseif name === :register
         s.recipes[args[1]] = args[3]
         recipe_module(args[1], args[2])
+        return nothing
+    elseif name === :hooks
+        s.hooks = args[1]
         return nothing
     elseif name === :png
         return png(args[1])
@@ -436,7 +511,7 @@ function serve(s::Session)
                 MS.receive(s.main)
             catch e
                 e isa Union{Base.IOError, EOFError} && rethrow()
-                MS.send(s.main, (:err, "the server cannot read the arguments: " * sprint(showerror, e), Int[]))
+                MS.send(s.main, (:unreadable, "the server cannot read the arguments: " * sprint(showerror, e), Int[]))
                 continue
             end
             MS.send(s.main, run_call(s, msg))
@@ -497,7 +572,7 @@ function handle_connection(io, server)
         serve(
             Session(
                 msg[2], main, events, ReentrantLock(), Dict(), Dict(), Dict(), MS.ReleaseQueue(), [],
-                nothing, 0, false, 0, nothing, module_named(mmsg[5]), nothing, nothing
+                nothing, 0, false, 0, nothing, Symbol[], nothing, module_named(mmsg[5]), nothing, nothing
             )
         )
     end
@@ -520,7 +595,7 @@ end
 # The workload runs a real client in this process, so it compiles both directions.
 function run_workload(f)
     path = tempname()
-    server = listen(path)
+    server = MS.listen_at(path)
     t = @async accept_loop(server)
     MS.CONN[] = c = MS.open_connection(path, :GLMakie)
     te = @async MS.event_loop(c)
@@ -536,7 +611,7 @@ function run_workload(f)
         close(server)
         wait(t)
         wait(te)
-        rm(path; force = true)
+        MS.remove_path(path)
     end
     return nothing
 end
@@ -546,12 +621,12 @@ include("workload.jl")
 # `recipe_module` cannot evaluate code during precompilation, so this one is static.
 module DemoRecipe
     using ..Makie
-    import ..remote_plot!, ..Workload
+    import ..recipe_methods, ..Workload
     @recipe WsDemo (xs, ys) begin
         color = :blue
         show = true
     end
-    Makie.plot!(p::WsDemo) = (remote_plot!(Workload.DEMO_SOURCE, p); p)
+    Core.eval(@__MODULE__, recipe_methods(Workload.DEMO_SOURCE, :WsDemo))
 end
 
 @setup_workload begin
@@ -563,12 +638,13 @@ end
         ACTIVE[] = nothing
         DEFAULT_THEME[] = nothing
         empty!(RECIPES)
+        empty!(OWNERS)
         empty!(PENDING)
         Makie.cleanup_globals()
     end
 end
 
-"Serve on the Unix socket `path` until a client sends a stop request."
+"Serve at `path` until a client sends a stop request."
 function main(path::AbstractString)
     T0[] = time()
     existing = MS.try_connect(path)
@@ -580,14 +656,15 @@ function main(path::AbstractString)
     GLMakie.activate!()
     DEFAULT_THEME[] = Makie.fast_deepcopy(Makie.CURRENT_DEFAULT_THEME)
     run_workload(() -> Workload.warmup(tempdir()))
-    rm(path; force = true)
-    server = listen(path)
-    chmod(path, 0o600)
+    existing = MS.try_connect(path)         # another session may have started one meanwhile
+    existing === nothing || (close(existing); return nothing)
+    MS.remove_path(path)
+    server = MS.listen_at(path)
     println("ready after ", round(time() - T0[]; digits = 2), " s")
     flush(stdout)
     accept_loop(server)
     foreach(close_session!, copy(SESSIONS))
-    rm(path; force = true)
+    MS.remove_path(path)
     return nothing
 end
 

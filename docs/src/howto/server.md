@@ -32,4 +32,4 @@ MakieServer.release!(fig)
 
 ## Use a separate server
 
-Set the environment variable `MAKIESERVER_SOCKET` to the path of a socket. Sessions with the same path share a server.
+Set the environment variable `MAKIESERVER_SOCKET` to the path of a file that does not exist; the server creates it. Sessions with the same path share a server.

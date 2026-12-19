@@ -4,19 +4,16 @@
 [![Documentation](https://img.shields.io/badge/docs-dev-blue.svg)](https://ellissoiderotondo.github.io/MakieServer.jl/dev/)
 [![Aqua QA](https://juliatesting.github.io/Aqua.jl/dev/assets/badge.svg)](https://github.com/JuliaTesting/Aqua.jl)
 
-MakieServer.jl is a client for [Makie](https://docs.makie.org) that draws in a separate Julia process, which stays warm between scripts. Loading Makie and compiling the first plot takes several seconds in each new Julia session; here one server pays that cost when it starts, and every later script connects to it in a fraction of a second. The script contains ordinary Makie code, and all Julia sessions of a user share the same server.
+MakieServer.jl is a client for [Makie](https://docs.makie.org) that draws in a separate Julia process, shared by all sessions of a user. The server pays the cost of loading Makie and compiling the first plot once, when it starts; a script then connects to it in a fraction of a second and contains ordinary Makie code.
 
 Features include:
 
 - the GLMakie and CairoMakie back ends, with interactive windows, `save` and `record`
-- observables, `lift`, `@lift`, `on` and interactive blocks such as `Slider`, `Button` and `Menu`
-- recipes made with `@recipe`, `convert_arguments` for your own types, and `Makie.SpecApi`
-- `plot(sol)` for the solutions of DifferentialEquations.jl and other SciML packages
-- the Makie extensions of other packages, through `MakieServer.load_extension`
+- observables, `@lift`, and interactive blocks such as `Slider` and `Menu`
+- recipes, `convert_arguments` for your own types, and `Makie.SpecApi`
+- `plot(sol)` for SciML solutions, and the Makie extensions of other packages
 
-The package suits work in which short scripts are started many times. In one long REPL session, Makie itself costs its load time only once and is the simpler choice. For a browser or a remote machine, use WGLMakie.
-
-The package is experimental. It is tested on Linux with Julia 1.13 and Makie 0.24.
+The package suits short scripts that are started many times; for one long REPL session, Makie itself is the simpler choice. It is experimental, and tested on Linux with Julia 1.13 and Makie 0.24.
 
 ## Installation
 
@@ -68,10 +65,5 @@ The [manual](https://ellissoiderotondo.github.io/MakieServer.jl/dev/) has a tuto
 - The server uses about 1.5 GB of memory, and stopping it closes the windows of every session.
 - A plot type that the server has not drawn since its start compiles on first use.
 - The server handles one call at a time, so a slow callback delays the other sessions.
-- Unitful axes are not supported.
 
 The manual has the [full list](https://ellissoiderotondo.github.io/MakieServer.jl/dev/explanation/#Limits).
-
-## Acknowledgements
-
-All drawing is done by [Makie.jl](https://github.com/MakieOrg/Makie.jl). The idea of a plotting process that outlives the script comes from [Gnuplot.jl](https://github.com/gcalderone/Gnuplot.jl).

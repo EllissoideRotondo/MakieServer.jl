@@ -1,0 +1,11 @@
+name = "RecipePackage"
+uuid = "0c3f1b52-6d0e-4d53-9a53-0d4a3d1f7c11"
+version = "0.1.0"
+
+[weakdeps]
+Makie = "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a"
+TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
+
+[extensions]
+RecipePackageMakieExt = "Makie"
+RecipePackageTOMLExt = ["Makie", "TOML"]

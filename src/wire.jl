@@ -8,6 +8,7 @@ end
 struct ObsRef            # an Observable that lives in the client
     id::Int
     val::Any
+    any::Bool            # the type of the value can change
 end
 struct FnRef             # a function that lives in the client
     id::Int
@@ -29,9 +30,10 @@ struct EnumValue         # a value of a Makie enum, such as Mouse.left
 end
 
 "A Makie function, type or constant, by name."
-struct Stub <: Function
+struct Stub{F} <: Function      # one type per name, so a method of the user belongs to one function
     mod::Symbol
     name::Symbol
+    Stub(mod::Symbol, name::Symbol) = new{mod === :PlotType ? mod : Symbol(mod, :., name)}(mod, name)
 end
 Base.show(io::IO, s::Stub) = print(io, s.mod, ".", s.name)
 Base.show(io::IO, ::MIME"text/plain", s::Stub) = print(io, s.mod, ".", s.name, " (runs in MakieServer)")
@@ -39,6 +41,19 @@ Base.show(io::IO, ::MIME"text/plain", s::Stub) = print(io, s.mod, ".", s.name, "
 for (name, abstract, parent) in TRAITS
     super = name === :ConversionTrait ? :Any : parent
     @eval $(abstract ? :(abstract type $name <: $super end) : :(struct $name <: $super end))
+end
+
+# A broadcast of a point with numbers gives a point.
+struct FixedStyle{P, N} <: Broadcast.AbstractArrayStyle{1} end
+FixedStyle{P, N}(::Val{1}) where {P, N} = FixedStyle{P, N}()
+FixedStyle{P, N}(::Val{M}) where {P, N, M} = Broadcast.DefaultArrayStyle{M}()
+Base.BroadcastStyle(::FixedStyle{P, N}, ::FixedStyle{Q, N}) where {P, Q, N} = FixedStyle{Point, N}()
+function Base.copy(bc::Broadcast.Broadcasted{FixedStyle{P, N}}) where {P, N}
+    if axes(bc) == (Base.OneTo(N),)
+        values = ntuple(i -> bc[i], Val(N))
+        values isa NTuple{N, Number} && return P(values)
+    end
+    return copy(convert(Broadcast.Broadcasted{Broadcast.DefaultArrayStyle{1}}, bc))
 end
 
 # Fixed-size vectors with the memory layout of GeometryBasics, which takes 0.2 s to load.
@@ -65,6 +80,11 @@ for P in (:Point, :Vec)
         Base.:*(s::Number, a::$P) = a * s
         Base.:/(a::$P, s::Number) = $P(map(x -> x / s, a.data))
         Base.zero(::Type{$P{N, T}}) where {N, T <: Number} = $P{N, T}(ntuple(_ -> zero(T), Val(N)))
+        Base.BroadcastStyle(::Type{<:$P{N}}) where {N} = FixedStyle{$P, N}()
+        Base.rand(rng::AbstractRNG, ::Random.SamplerType{$P{N, T}}) where {N, T <: Number} =
+            $P{N, T}(ntuple(_ -> rand(rng, T), Val(N)))
+        Base.randn(rng::AbstractRNG, ::Type{$P{N, T}}) where {N, T <: Number} =
+            $P{N, T}(ntuple(_ -> randn(rng, T), Val(N)))
     end
 end
 const FixedVec{N, T} = Union{Point{N, T}, Vec{N, T}}
@@ -72,6 +92,9 @@ for op in (:+, :-)
     @eval Base.$op(a::Vec{N}, b::Vec{N}) where {N} = Vec(map($op, a.data, b.data))
     @eval Base.$op(a::FixedVec{N}, b::FixedVec{N}) where {N} = Point(map($op, a.data, b.data))
 end
+Base.isnan(p::FixedVec) = any(isnan, p.data)
+Base.isinf(p::FixedVec) = any(isinf, p.data)
+Base.isfinite(p::FixedVec) = all(isfinite, p.data)
 const Point2{T} = Point{2, T}
 const Point3{T} = Point{3, T}
 const Vec2{T} = Vec{2, T}
@@ -103,6 +126,19 @@ RGBAf(r, g, b) = RGBAf(r, g, b, 1)
 RGBAf(c::RGBf, a = 1) = RGBAf(c.r, c.g, c.b, a)
 
 from_base(T) = Base.moduleroot(parentmodule(T)) in (Base, Core)
+is_base_function(@nospecialize(f)) =
+    Base.issingletontype(typeof(f)) && from_base(typeof(f)) && isempty(typeof(f).parameters)
+
+# Packages that Makie loads, so the server can read values of their types.
+const SERVER_PACKAGES = (
+    :ColorSchemes, :ColorTypes, :FixedPointNumbers, :GeometryBasics, :IntervalSets, :StaticArraysCore, :Unitful,
+)
+in_server_package(T) = nameof(Base.moduleroot(parentmodule(T))) in SERVER_PACKAGES
+known_to_server(T::Type) = T isa DataType && (from_base(T) || in_server_package(T)) &&
+    all(p -> !(p isa Type) || known_to_server(p), T.parameters)
+"Return whether the session can send values of the package type `T` unchanged."
+shipped(T::Type) = T isa DataType && in_server_package(T) && known_to_server(T)
+
 "Return whether values of type `T` can be sent unchanged."
 plain(T::Type) =
 if T <: Union{FixedVec, RGBf, RGBAf, EnumValue, LaTeXString, Automatic, ConversionTrait}
@@ -115,6 +151,7 @@ else
     nameof(Base.moduleroot(parentmodule(T))) === :Dates
 end
 
+# An interrupt between or within these transfers would leave half a message in the socket.
 function send(io::IO, @nospecialize(msg))
     buf = IOBuffer()
     write(buf, Int64(0))
@@ -122,11 +159,14 @@ function send(io::IO, @nospecialize(msg))
     n = position(buf)
     seekstart(buf)
     write(buf, Int64(n - 8))
-    write(io, take!(buf))
+    disable_sigint(() -> write(io, take!(buf)))
     return nothing
 end
 
-receive(io::IO) = deserialize(IOBuffer(read(io, read(io, Int64))))
+function receive(io::IO)
+    n = read(io, Int64)
+    return deserialize(IOBuffer(disable_sigint(() -> read(io, n))))
+end
 
 "Ids of collected objects; finalizers add to it, so it never blocks."
 struct ReleaseQueue
@@ -143,6 +183,7 @@ function trypush!(q::ReleaseQueue, id::Int)
     end
     return true
 end
+putback!(q::ReleaseQueue, ids::Vector{Int}) = (@lock q.lock append!(q.ids, ids); nothing)
 function drain!(q::ReleaseQueue)
     isempty(q.ids) && return Int[]
     @lock q.lock begin
