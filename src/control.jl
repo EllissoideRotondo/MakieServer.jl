@@ -1,7 +1,6 @@
 "Return the path at which the server listens; `MAKIESERVER_SOCKET` overrides it."
-socket_path() = get(
-    ENV, "MAKIESERVER_SOCKET",
-    joinpath(private_directory(), "makieserver-$(VERSION.major).$(VERSION.minor).sock")
+socket_path() = abspath(        # the server has another working directory
+    get(() -> joinpath(private_directory(), "makieserver-$(VERSION.major).$(VERSION.minor).sock"), ENV, "MAKIESERVER_SOCKET")
 )
 # Both sides deserialize what they read, so the socket is never in a directory of all users.
 private_directory() = get(() -> mkpath(joinpath(first(DEPOT_PATH), "makieserver")), ENV, "XDG_RUNTIME_DIR")
@@ -178,13 +177,19 @@ function open_connection(path, backend::Symbol)
     return c
 end
 
+const CONNECT_LOCK = ReentrantLock()
+
 function connection()
     c = CONN[]
     c === nothing || return c
-    start()
-    c = CONN[] = open_connection(socket_path(), detect_backend())
-    errormonitor(@async event_loop(c))
-    return c
+    return @lock CONNECT_LOCK begin
+        c = CONN[]                  # another task may have connected meanwhile
+        c === nothing || return c
+        start()
+        c = CONN[] = open_connection(socket_path(), detect_backend())
+        errormonitor(@async event_loop(c))
+        c
+    end
 end
 
 function (@main)(args)

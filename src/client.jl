@@ -202,14 +202,15 @@ else
     x
 end
 
+# Return the packed reply: the server waits for one even if the value cannot be serialized.
 # Return the value too: the server may still need a handle in it when the reply is sent.
 function run_callback(c::Connection, msg)
     try
         args = Any[decode(c, a) for a in msg[3]]
         val = Base.invokelatest(c.fns[msg[2]], args...)
-        return val, (:ret, encode(c, val))
+        return val, pack((:ret, encode(c, val)))
     catch e
-        return nothing, (:err, sprint(showerror, e, catch_backtrace()))
+        return nothing, pack((:err, sprint(showerror, e, catch_backtrace())))
     end
 end
 
@@ -218,7 +219,7 @@ function event_loop(c::Connection)
         while !eof(c.events)
             msg = receive(c.events)
             c.last_event, reply = run_callback(c, msg)
-            send(c.events, reply)
+            send_packed(c.events, reply)
         end
     catch e
         e isa Union{Base.IOError, EOFError} || rethrow()
@@ -264,17 +265,18 @@ function rpc(mod::Symbol, name::Symbol, args::Vector{Any}, kws::Vector{Pair{Symb
             released_obs = drain!(c.released_obs)
             eargs = Any[encode(c, a) for a in args]
             ekws = Pair{Symbol, Any}[k => encode(c, v) for (k, v) in kws]
-            c.active += 1
+            call = pack((:call, mod, name, eargs, ekws, released, released_obs))
+            c.active += 1           # a reply is due only for a call that was sent
             waiting = true
             c.unread += 1
-            send(c.main, (:call, mod, name, eargs, ekws, released, released_obs))
+            send_packed(c.main, call)
             delivered = true
             while true
                 msg = receive_reply(c)
                 if msg[1] === :cb
                     _, reply = run_callback(c, msg)
                     settle!(c)
-                    send(c.main, reply)
+                    send_packed(c.main, reply)
                     continue
                 end
                 val = msg[1] === :ret ? decode(c, msg[2]) : nothing

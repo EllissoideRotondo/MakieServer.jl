@@ -140,17 +140,20 @@ else
     nameof(Base.moduleroot(parentmodule(T))) === :Dates
 end
 
-# An interrupt between or within these transfers would leave half a message in the socket.
-function send(io::IO, @nospecialize(msg))
+"Return the bytes of the message `msg`. Nothing is sent if its serialization fails."
+function pack(@nospecialize(msg))
     buf = IOBuffer()
     write(buf, Int64(0))
     serialize(buf, msg)
     n = position(buf)
     seekstart(buf)
     write(buf, Int64(n - 8))
-    disable_sigint(() -> write(io, take!(buf)))
-    return nothing
+    return take!(buf)
 end
+
+# An interrupt between or within these transfers would leave half a message in the socket.
+send_packed(io::IO, bytes::Vector{UInt8}) = (disable_sigint(() -> write(io, bytes)); nothing)
+send(io::IO, @nospecialize(msg)) = send_packed(io, pack(msg))
 
 function receive(io::IO)
     n = read(io, Int64)

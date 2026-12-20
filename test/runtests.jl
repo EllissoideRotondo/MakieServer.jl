@@ -1,6 +1,6 @@
 # Runs a private server. Two sessions are two connections of this process.
 using Aqua, Test
-import ColorTypes, Colors, GeometryBasics as GB, StaticArraysCore
+import ColorTypes, Colors, GeometryBasics as GB, Serialization, StaticArraysCore
 using Colors: @colorant_str        # must not clash with the name that GLMakie exports
 ENV["MAKIESERVER_SOCKET"] = tempname()
 using MakieServer.GLMakie
@@ -33,6 +33,11 @@ Makie.plot!(p::Marked) = (scatter!(p, p.points); p)
 struct Unsendable
     x::Int
 end
+
+# A value whose serialization fails, as an interrupt at that point does.
+struct Unserializable end
+MS.plain(::Type{Unserializable}) = true
+Serialization.serialize(::Serialization.AbstractSerializer, ::Unserializable) = error("not serializable")
 
 # A type with its own conversion, and the old recipe syntax with dispatch on argument types.
 struct Track
@@ -115,6 +120,11 @@ try
             @test !MS.installed(ready)
         end
 
+        @testset "a relative socket path is made absolute" begin
+            withenv("MAKIESERVER_SOCKET" => "relative.sock") do
+                @test MS.socket_path() == joinpath(pwd(), "relative.sock")
+            end
+        end
         @testset "handles have Makie's types" begin
             f, a, l = lines(1:3, 1:3)
             b = Button(f[2, 1])
@@ -366,8 +376,13 @@ try
             n = MS.status().windows
             other_session() do
                 GLMakie.activate!(; visible = false)
-                display(Figure(); keep = true)
-                @test MS.status().windows == n + 1
+                a = Figure()
+                kept = display(a; keep = true)
+                w = display(Figure())           # not in the kept window
+                @test w != kept
+                @test display(a) == kept
+                @test display(Figure()) == w
+                @test MS.status().windows == n + 2
             end
             # the other session's `visible = false` stays its own
             other_session(() -> @test Makie.current_default_theme()[:GLMakie][:visible][])
@@ -391,10 +406,30 @@ try
             MS.release!(f)
             @test_throws MS.MakieServerError f.scene
         end
+        @testset "concurrent first calls share one connection" begin
+            other_session() do
+                a, b = fetch.([@async(Figure()) for _ in 1:2])
+                @test getfield(a, :conn) === getfield(b, :conn)
+                @test Axis(a[1, 1]) isa Axis && Axis(b[1, 1]) isa Axis
+            end
+            @test eventually(() -> MS.status().sessions == 1)
+        end
+        @testset "a value that cannot be serialized" begin
+            c = MS.CONN[]
+            @test_throws "not serializable" lines(Unserializable())
+            @test (c.active, c.unread) == (0, 0)
+            @test Figure() isa Figure
+            f, a, l = lines(1:3, 1:3)
+            @test_throws "not serializable" (a.xtickformat = _ -> Unserializable(); save(joinpath(dir, "d.png"), f))
+            @test (c.active, c.unread) == (0, 0)
+            @test Figure() isa Figure
+        end
         @testset "stop" begin
             f = Figure()
+            MS.start()                          # connects and closes
             MS.stop()
             @test MS.status() === nothing
+            @test !occursin("UNHANDLED TASK ERROR", read(MS.socket_path() * ".log", String))
         end
     end
 finally

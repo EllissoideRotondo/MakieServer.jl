@@ -334,9 +334,10 @@ is_window(x) = x isa GLMakie.Screen && !(x in GLMakie.SINGLETON_SCREEN)
 function show_window(s::Session, fig, keep::Bool; kw...)
     s.backend === GLMakie || return display(fig; kw...)
     scene = Makie.get_scene(fig)
+    screen = nothing
     for x in filter(x -> x isa GLMakie.Screen, scene.current_screens)
         if is_window(x) && isopen(x)        # shown already: as in GLMakie, the window stays
-            s.screen = x
+            screen = x
             isempty(kw) || Makie.apply_screen_config!(x, Makie.merge_screen_config(GLMakie.ScreenConfig, Dict{Symbol, Any}(kw)), scene)
             kw = (;)
         else                                # a scene can be on one screen only
@@ -344,13 +345,20 @@ function show_window(s::Session, fig, keep::Bool; kw...)
             x.scene = nothing
         end
     end
-    if s.screen === nothing || !isopen(s.screen) || !isempty(kw)
-        s.screen = GLMakie.Screen(; kw...)
-        push!(s.screens, s.screen)
+    if screen === nothing && isempty(kw) && s.screen !== nothing && isopen(s.screen)
+        screen = s.screen
+    elseif screen === nothing
+        screen = GLMakie.Screen(; kw...)
+        push!(s.screens, screen)
     end
-    display(s.screen, fig)
-    keep && filter!(x -> x !== s.screen, s.screens)
-    return s.screen
+    display(screen, fig)
+    keep && filter!(x -> x !== screen, s.screens)
+    if any(x -> x === screen, s.screens)
+        s.screen = screen
+    elseif s.screen === screen              # a kept window is not reused for another figure
+        s.screen = nothing
+    end
+    return screen
 end
 
 function close_windows!(s::Session)
@@ -557,7 +565,13 @@ function status()
 end
 
 function handle_connection(io, server)
-    msg = MS.receive(io)
+    msg = try
+        MS.receive(io)
+    catch e
+        e isa Union{Base.IOError, EOFError} || rethrow()
+        close(io)                           # a probe: `start` only checks that the server listens
+        return nothing
+    end
     kind = msg[1]
     if kind === :status
         MS.send(io, status())
