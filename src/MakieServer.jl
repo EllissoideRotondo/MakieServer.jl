@@ -17,7 +17,7 @@ using TOML: TOML
 
 public start, stop, restart, status, release!, load_extension, GLMakie, CairoMakie
 
-const PROTOCOL = 5
+const PROTOCOL = 6
 
 include("names.jl")
 include("wire.jl")

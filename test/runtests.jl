@@ -39,6 +39,10 @@ struct Unserializable end
 MS.plain(::Type{Unserializable}) = true
 Serialization.serialize(::Serialization.AbstractSerializer, ::Unserializable) = error("not serializable")
 
+# A type that the server does not have, so that it cannot read a message with such a value.
+struct Unreadable end
+MS.plain(::Type{Unreadable}) = true
+
 # A type with its own conversion, and the old recipe syntax with dispatch on argument types.
 struct Track
     t::Vector{Float64}
@@ -441,6 +445,23 @@ try
             @test MS.status().objects < n
             MS.rpc(:Server, :setobs, Any[c.obs[o], [3.0, 4.0]])     # the server does not know it
             @test last.(l[1][]) == [1, 2]
+        end
+        @testset "functions that the server does not decode are released" begin
+            c = MS.CONN[]
+            gc = MS.rpc(:Base, :getproperty, Any[MS.Stub(:Base, :GC), :gc])
+            o = Observable{Any}(x -> string.("t", x))
+            a = Axis(Figure()[1, 1]; xtickformat = o)
+            stale = Figure()
+            MS.release!(stale)
+            identity_call(args...) = MS.rpc(:Base, :tuple, Any[args...])
+            before = length(c.fns)
+            for _ in 1:30
+                identity_call(o)                # the server decodes the value of `o` once only
+                @test_throws MS.MakieServerError identity_call(stale, x -> x)
+                @test_throws "cannot read the arguments" identity_call(Unreadable(), x -> x)
+            end
+            @test eventually(() -> (GC.gc(); MS.rpc(:Base, :map, Any[gc, (true,)]); length(c.fns) < before + 10); tries = 10)
+            @test a.xtickformat[]([1]) == ["t1"]        # a function in use stays
         end
         @testset "concurrent first calls share one connection" begin
             other_session() do

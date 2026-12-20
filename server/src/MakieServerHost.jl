@@ -68,6 +68,23 @@ function release_later(f::Foreign)
 end
 Base.show(io::IO, f::Foreign) = print(io, f.type, " (in the session)")
 
+# `ids` are the client functions that a message names. The session keeps a function until the server
+# releases it, so release here those that `f` does not decode: the value of an observable that
+# the server has, or all that follows an error.
+function decode_message(f, s::Session, ids::Vector{Int})
+    decoded = Int[]
+    try
+        return task_local_storage(f, :makieserver_decoded, decoded)
+    finally
+        MS.putback!(s.released, setdiff(ids, decoded))
+    end
+end
+function decoded!(id::Int)
+    ids = get(task_local_storage(), :makieserver_decoded, nothing)
+    ids === nothing || push!(ids::Vector{Int}, id)
+    return id
+end
+
 "Listener that tells the session about a change of its observable `id` by the server."
 struct Forward <: Function
     session::Session
@@ -107,7 +124,7 @@ function callback(s::Session, id::Int, @nospecialize(args::Tuple))
         MS.send(s.main, msg)
         while true
             r = MS.receive(s.main)
-            r[1] === :ret && return decode(s, r[2])
+            r[1] === :ret && return decode_message(() -> decode(s, r[2]), s, r[3])
             r[1] === :err && error("in a function of the session: " * r[2])
             MS.send(s.main, run_call(s, r))
         end
@@ -116,7 +133,7 @@ function callback(s::Session, id::Int, @nospecialize(args::Tuple))
         MS.send(s.events, msg)
         r = MS.receive(s.events)
         r[1] === :err && error("in a function of the session: " * r[2])
-        decode(s, r[2])
+        decode_message(() -> decode(s, r[2]), s, r[3])
     end
 end
 
@@ -192,9 +209,9 @@ elseif x isa Array && isconcretetype(eltype(x)) && eltype(x) <: MS.FixedVec
 elseif x isa MS.ObsRef
     session_observable(s, x)
 elseif x isa MS.FnRef
-    RemoteFn(s, x.id)
+    RemoteFn(s, decoded!(x.id))
 elseif x isa MS.ForeignRef
-    Foreign(s, x.id, x.type)
+    Foreign(s, decoded!(x.id), x.type)
 elseif x isa MS.SpecRef
     getproperty(Makie.SpecApi, x.name)(map(a -> decode(s, a), x.args)...; (k => decode(s, v) for (k, v) in x.kws)...)
 elseif x isa Vector{MS.SpecRef} && isempty(x)
@@ -510,12 +527,14 @@ function run_call(s::Session, msg)
     dargs = Any[]
     t = Base.cumulative_compile_time_ns()[1]
     try
-        _, mod, name, args, kws, released, released_obs = msg
+        _, mod, name, args, kws, released, released_obs, ids = msg
         foreach(id -> delete!(s.objs, id), released)        # first: the session sends them once
         foreach(id -> delete!(s.obs, id), released_obs)
         enter!(s)
-        dargs = Any[decode(s, a) for a in args]
-        dkws = Pair{Symbol, Any}[k => decode(s, v) for (k, v) in kws]
+        dkws = decode_message(s, ids) do
+            foreach(a -> push!(dargs, decode(s, a)), args)
+            Pair{Symbol, Any}[k => decode(s, v) for (k, v) in kws]
+        end
         r = call(s, mod, name, dargs, dkws)
         return (:ret, encode(s, r), MS.drain!(s.released))
     catch e
