@@ -56,7 +56,23 @@ newid!(c::Connection) = (c.next += 1)
 function register_fn!(c::Connection, @nospecialize(f))
     id = newid!(c)
     c.fns[id] = f
+    ids = get(task_local_storage(), :makieserver_message, nothing)
+    ids === nothing || push!(ids, id)
     return id
+end
+
+"""
+Return the packed message `message()`. If that fails, forget the functions registered for it,
+because the server releases only those that it received.
+"""
+function pack_message(@nospecialize(message), c::Connection)
+    ids = Int[]
+    try
+        return task_local_storage(() -> pack(message()), :makieserver_message, ids)
+    catch
+        foreach(id -> delete!(c.fns, id), ids)
+        rethrow()
+    end
 end
 
 function obs_ref(c::Connection, x::AbstractObservable)
@@ -208,7 +224,7 @@ function run_callback(c::Connection, msg)
     try
         args = Any[decode(c, a) for a in msg[3]]
         val = Base.invokelatest(c.fns[msg[2]], args...)
-        return val, pack((:ret, encode(c, val)))
+        return val, pack_message(() -> (:ret, encode(c, val)), c)
     catch e
         return nothing, pack((:err, sprint(showerror, e, catch_backtrace())))
     end
@@ -263,9 +279,11 @@ function rpc(mod::Symbol, name::Symbol, args::Vector{Any}, kws::Vector{Pair{Symb
             settle!(c)
             released = drain!(c.released)        # before encoding: no id below can be in it
             released_obs = drain!(c.released_obs)
-            eargs = Any[encode(c, a) for a in args]
-            ekws = Pair{Symbol, Any}[k => encode(c, v) for (k, v) in kws]
-            call = pack((:call, mod, name, eargs, ekws, released, released_obs))
+            call = pack_message(c) do
+                eargs = Any[encode(c, a) for a in args]
+                ekws = Pair{Symbol, Any}[k => encode(c, v) for (k, v) in kws]
+                (:call, mod, name, eargs, ekws, released, released_obs)
+            end
             c.active += 1           # a reply is due only for a call that was sent
             waiting = true
             c.unread += 1

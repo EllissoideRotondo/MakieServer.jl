@@ -389,6 +389,28 @@ try
             @test eventually(() -> MS.status().sessions == 1)
             @test MS.status().windows == n + 1
         end
+        @testset "a closed window that another session reuses" begin
+            pool = MS.Stub(:GLMakie, :SCREEN_REUSE_POOL)
+            should_close = MS.rpc(:Base, :getproperty, Any[MS.Stub(:GLMakie, :GLFW), :SetWindowShouldClose])
+            by_window_manager(w) = MS.rpc(:Base, :map, Any[should_close, (w.glscreen,), (true,)])
+            for shut in (close, by_window_manager)
+                GLMakie.closeall()
+                MS.rpc(:Base, :empty!, Any[pool])
+                w = display(Figure())
+                shut(w)
+                @test eventually(() -> MS.rpc(:Base, :length, Any[pool]) == 1)
+                n = MS.status().windows
+                other_session() do
+                    GLMakie.activate!(; visible = false)
+                    display(Figure(); keep = true)
+                end
+                @test MS.rpc(:Base, :length, Any[pool]) == 0        # the other session has the window
+                @test !isopen(w)
+                close(w)
+                GLMakie.closeall()
+                @test MS.status().windows == n + 1
+            end
+        end
         @testset "another session ending leaves windows open" begin
             w1 = display(Figure(); visible = false)
             other_session(() -> display(Figure(); visible = false))
@@ -406,6 +428,20 @@ try
             MS.release!(f)
             @test_throws MS.MakieServerError f.scene
         end
+        @testset "a call with a stale handle still releases" begin
+            c = MS.CONN[]
+            stale, other = Figure(), Figure()
+            MS.release!(stale)
+            o = Observable([1.0, 2.0])
+            l = lines(o).plot
+            n = MS.status().objects
+            MS.putback!(c.released, [getfield(other, :id)])
+            MS.putback!(c.released_obs, [c.obs[o]])
+            @test_throws MS.MakieServerError stale.scene
+            @test MS.status().objects < n
+            MS.rpc(:Server, :setobs, Any[c.obs[o], [3.0, 4.0]])     # the server does not know it
+            @test last.(l[1][]) == [1, 2]
+        end
         @testset "concurrent first calls share one connection" begin
             other_session() do
                 a, b = fetch.([@async(Figure()) for _ in 1:2])
@@ -418,6 +454,13 @@ try
             c = MS.CONN[]
             @test_throws "not serializable" lines(Unserializable())
             @test (c.active, c.unread) == (0, 0)
+            id = MS.register_fn!(c, () -> (x -> x, Unserializable()))
+            known = Set(keys(c.fns))            # no function of a message that was not sent stays
+            @test_throws "not serializable" lines(x -> x, Unserializable())
+            @test Set(keys(c.fns)) == known
+            MS.run_callback(c, (:cb, id, Any[]))
+            @test Set(keys(c.fns)) == known
+            delete!(c.fns, id)
             @test Figure() isa Figure
             f, a, l = lines(1:3, 1:3)
             @test_throws "not serializable" (a.xtickformat = _ -> Unserializable(); save(joinpath(dir, "d.png"), f))

@@ -331,6 +331,24 @@ end
 # GLMakie draws every file output of the process on one hidden screen.
 is_window(x) = x isa GLMakie.Screen && !(x in GLMakie.SINGLETON_SCREEN)
 
+"Stands for a window that was closed and whose `Screen` GLMakie uses again for another one."
+struct ClosedWindow end
+Base.isopen(::ClosedWindow) = false
+Base.close(::ClosedWindow) = nothing
+
+# GLMakie recycles closed screens, so `screen` may be known from its earlier use.
+function add_screen!(s::Session, screen)
+    for o in SESSIONS
+        filter!(x -> x !== screen, o.screens)
+        o.screen === screen && (o.screen = nothing)
+        for (id, x) in o.objs
+            x === screen && (o.objs[id] = ClosedWindow())
+        end
+    end
+    push!(s.screens, screen)
+    return screen
+end
+
 function show_window(s::Session, fig, keep::Bool; kw...)
     s.backend === GLMakie || return display(fig; kw...)
     scene = Makie.get_scene(fig)
@@ -348,8 +366,7 @@ function show_window(s::Session, fig, keep::Bool; kw...)
     if screen === nothing && isempty(kw) && s.screen !== nothing && isopen(s.screen)
         screen = s.screen
     elseif screen === nothing
-        screen = GLMakie.Screen(; kw...)
-        push!(s.screens, screen)
+        screen = add_screen!(s, GLMakie.Screen(; kw...))
     end
     display(screen, fig)
     keep && filter!(x -> x !== screen, s.screens)
@@ -481,7 +498,7 @@ end
 function call(s::Session, mod::Symbol, name::Symbol, args, kws)
     mod === :Server && return server_call(s, name, args, kws)
     r = Base.invokelatest(getglobal(module_named(mod), name), args...; kws...)
-    name === :Screen && push!(s.screens, r)
+    name === :Screen && add_screen!(s, r)
     name in (:save, :record) && return nothing
     return r
 end
@@ -494,11 +511,11 @@ function run_call(s::Session, msg)
     t = Base.cumulative_compile_time_ns()[1]
     try
         _, mod, name, args, kws, released, released_obs = msg
+        foreach(id -> delete!(s.objs, id), released)        # first: the session sends them once
+        foreach(id -> delete!(s.obs, id), released_obs)
         enter!(s)
         dargs = Any[decode(s, a) for a in args]
         dkws = Pair{Symbol, Any}[k => decode(s, v) for (k, v) in kws]
-        foreach(id -> delete!(s.objs, id), released)
-        foreach(id -> delete!(s.obs, id), released_obs)
         r = call(s, mod, name, dargs, dkws)
         return (:ret, encode(s, r), MS.drain!(s.released))
     catch e

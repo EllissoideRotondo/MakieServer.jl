@@ -194,7 +194,8 @@ function register_recipe(c::Connection, r::RecipeStub)
     haskey(c.recipes, r.src) && return nothing
     T = r.T
     PLOT_TYPES[r.name] = T
-    id = c.recipes[r.src] = register_fn!(c, h -> (plot!(recipe_plot(T, h)); nothing))
+    id = c.recipes[r.src] = newid!(c)       # for the whole session, not for the message being built
+    c.fns[id] = h -> (plot!(recipe_plot(T, h)); nothing)
     rpc(:Server, :register, Any[r.src, r.name, id])
     return nothing
 end
