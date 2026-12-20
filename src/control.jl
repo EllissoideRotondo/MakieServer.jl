@@ -85,6 +85,19 @@ function installed(ready)
 end
 
 """
+Listen at `path` and return the server, or `nothing` if another process serves there. The lock
+keeps two processes that start together from removing each other's socket.
+"""
+function claim(path)
+    return mkpidlock(path * ".lock"; stale_age = 10) do
+        io = try_connect(path)
+        io === nothing || (close(io); return nothing)
+        remove_path(path)
+        return listen_at(path)
+    end
+end
+
+"""
     MakieServer.start()
 
 Start the server and wait until it is warm; return at once if it runs already. All Julia

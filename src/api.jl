@@ -93,23 +93,34 @@ end
 mirror(o::AbstractObservable) = o
 const ServerObservable = Union{Handle{:Observable}, Handle{:Computed}}
 mirrored(x) = x isa ServerObservable ? mirror(x) : x
-Base.map(f, h::ServerObservable, os...; kw...) = map(f, mirror(h), map(mirrored, os)...; kw...)
-Base.map(f, o::AbstractObservable, h::ServerObservable, os...; kw...) = map(f, o, mirror(h), map(mirrored, os)...; kw...)
-Base.map!(f, o::AbstractObservable, h::ServerObservable, os...; kw...) = map!(f, o, mirror(h), map(mirrored, os)...; kw...)
+# Observables skips an argument that is not an `AbstractObservable`. Find a server observable
+# after up to five observables of the session.
+for n in 0:5
+    a = [Symbol(:a, i) for i in 1:n]
+    sig = [:($x::AbstractObservable) for x in a]
+    @eval begin
+        Base.map(f, $(sig...), h::ServerObservable, os...; kw...) =
+            map(f, $(a...), mirror(h), map(mirrored, os)...; kw...)
+        Base.map!(f, result::AbstractObservable, $(sig...), h::ServerObservable, os...; kw...) =
+            map!(f, result, $(a...), mirror(h), map(mirrored, os)...; kw...)
+        Observables.onany(@nospecialize(f), $(sig...), h::ServerObservable, os...; kw...) =
+            onany(f, $(a...), mirror(h), map(mirrored, os)...; kw...)
+    end
+end
 Observables.throttle(dt, h::ServerObservable) = Observables.throttle(dt, mirror(h))
 Observables.async_latest(h::ServerObservable, n = 1) = Observables.async_latest(mirror(h), n)
 lift(@nospecialize(f), o::AbstractObservable, os::AbstractObservable...; kw...) = map(f, o, os...; kw...)
 lift(@nospecialize(f), o::Union{Handle, AbstractObservable}, os::Union{Handle, AbstractObservable}...; kw...) =
     map(f, mirror(o), map(mirror, os)...; kw...)
-Observables.onany(@nospecialize(f), h::Handle, os::Union{Handle, AbstractObservable}...; kw...) =
-    onany(f, mirror(h), map(mirror, os)...; kw...)
 
 macro lift(ex)
-    obs = Any[]
+    obs = Any[]             # each observable once, so that a change runs the body once
     names = Symbol[]
     walk(x) = x
     function walk(x::Expr)
         if x.head === :$
+            i = findfirst(==(x.args[1]), obs)
+            i === nothing || return names[i]
             push!(obs, x.args[1])
             push!(names, gensym())
             return names[end]

@@ -14,10 +14,11 @@ using Random: Random, AbstractRNG
 using Serialization: serialize, deserialize
 using Sockets: Sockets, connect, listen, accept
 using TOML: TOML
+using FileWatching.Pidfile: mkpidlock
 
 public start, stop, restart, status, release!, load_extension, GLMakie, CairoMakie
 
-const PROTOCOL = 6
+const PROTOCOL = 7
 
 include("names.jl")
 include("wire.jl")
@@ -88,20 +89,21 @@ end
         receive(io)[1] === :events && return nothing
         send(io, (:ret, nothing, Int[]))
         while true
-            msg = try
-                receive(io)
+            name, args = try
+                _, body = receive_parts(io)
+                read_body(body, "arguments")[2:3]
             catch
                 return nothing
             end
-            if msg[3] === :iterate
-                st = msg[4][2]
+            if name === :iterate
+                st = args[2]
                 send(io, (:ret, st > 3 ? nothing : (HandleRef(1, :Axis, false), st + 1), Int[]))
-            elseif msg[3] === :set_close_to!
+            elseif name === :set_close_to!
                 send(io, (:cb, 1, Any[1.0]))
                 receive(io)
                 send(io, (:ret, 1.0, Int[]))
             else
-                send(io, (:ret, HandleRef(1, msg[3] === :lines! ? :Lines : :Figure, msg[3] === :lines!), Int[]))
+                send(io, (:ret, HandleRef(1, name === :lines! ? :Lines : :Figure, name === :lines!), Int[]))
             end
         end
     end

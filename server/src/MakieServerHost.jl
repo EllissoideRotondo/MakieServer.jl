@@ -79,6 +79,7 @@ function decode_message(f, s::Session, ids::Vector{Int})
         MS.putback!(s.released, setdiff(ids, decoded))
     end
 end
+decode_result(s::Session, ids, body) = decode_message(() -> decode(s, MS.read_body(body, "result")), s, ids)
 function decoded!(id::Int)
     ids = get(task_local_storage(), :makieserver_decoded, nothing)
     ids === nothing || push!(ids::Vector{Int}, id)
@@ -123,17 +124,17 @@ function callback(s::Session, id::Int, @nospecialize(args::Tuple))
     if s.depth > 0 && current_task() === s.task
         MS.send(s.main, msg)
         while true
-            r = MS.receive(s.main)
-            r[1] === :ret && return decode_message(() -> decode(s, r[2]), s, r[3])
+            r, body = MS.receive_parts(s.main)
+            r[1] === :ret && return decode_result(s, r[2], body)
             r[1] === :err && error("in a function of the session: " * r[2])
-            MS.send(s.main, run_call(s, r))
+            MS.send(s.main, run_call(s, r, body))
         end
     end
     return @lock s.event_lock begin
         MS.send(s.events, msg)
-        r = MS.receive(s.events)
+        r, body = MS.receive_parts(s.events)
         r[1] === :err && error("in a function of the session: " * r[2])
-        decode_message(() -> decode(s, r[2]), s, r[3])
+        decode_result(s, r[2], body)
     end
 end
 
@@ -520,20 +521,21 @@ function call(s::Session, mod::Symbol, name::Symbol, args, kws)
     return r
 end
 
-function run_call(s::Session, msg)
+function run_call(s::Session, header, body)
     lock(CALL_LOCK)
     s.depth += 1
     name = :unknown
     dargs = Any[]
     t = Base.cumulative_compile_time_ns()[1]
     try
-        _, mod, name, args, kws, released, released_obs, ids = msg
+        _, ids, released, released_obs = header
         foreach(id -> delete!(s.objs, id), released)        # first: the session sends them once
         foreach(id -> delete!(s.obs, id), released_obs)
         enter!(s)
-        dkws = decode_message(s, ids) do
+        mod, name, dkws = decode_message(s, ids) do
+            m, n, args, kws = MS.read_body(body, "arguments")
             foreach(a -> push!(dargs, decode(s, a)), args)
-            Pair{Symbol, Any}[k => decode(s, v) for (k, v) in kws]
+            m, n, Pair{Symbol, Any}[k => decode(s, v) for (k, v) in kws]
         end
         r = call(s, mod, name, dargs, dkws)
         return (:ret, encode(s, r), MS.drain!(s.released))
@@ -555,14 +557,7 @@ function serve(s::Session)
     try
         MS.send(s.main, (:ret, nothing, Int[]))
         while !eof(s.main)
-            msg = try
-                MS.receive(s.main)
-            catch e
-                e isa Union{Base.IOError, EOFError} && rethrow()
-                MS.send(s.main, (:unreadable, "the server cannot read the arguments: " * sprint(showerror, e), Int[]))
-                continue
-            end
-            MS.send(s.main, run_call(s, msg))
+            MS.send(s.main, run_call(s, MS.receive_parts(s.main)...))
         end
     catch e
         e isa Union{Base.IOError, EOFError} || rethrow()
@@ -711,16 +706,13 @@ function main(path::AbstractString)
     DEFAULT_THEME[] = copy_theme(Makie.CURRENT_DEFAULT_THEME)
     run_workload(() -> Workload.warmup(tempdir()))
     install_theme!(nothing)                 # the warm-up hides its windows
-    existing = MS.try_connect(path)         # another session may have started one meanwhile
-    existing === nothing || (close(existing); return nothing)
-    MS.remove_path(path)
-    server = MS.listen_at(path)
+    server = MS.claim(path)
+    server === nothing && return nothing    # another session has started one meanwhile
     println("ready after ", round(time() - T0[]; digits = 2), " s")
     flush(stdout)
     accept_loop(server)
     foreach(close_session!, copy(SESSIONS))
-    MS.remove_path(path)
-    return nothing
+    return nothing                          # the path may belong to the next server already
 end
 
 end

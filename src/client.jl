@@ -62,12 +62,14 @@ function register_fn!(c::Connection, @nospecialize(f))
 end
 
 """
-Return the packed message `message(ids)`; `ids` collects the functions registered for it. If
-packing fails, forget these functions, because the server releases only those that it received.
+Return the packed message with the parts `message(ids)`; `ids` collects the functions registered
+for it. If packing fails, forget these functions, because the server releases only those that it
+received.
 """
-function pack_message(@nospecialize(message), c::Connection, ids = Int[])
+function pack_message(@nospecialize(message), c::Connection)
+    ids = Int[]
     try
-        return task_local_storage(() -> pack(message(ids)), :makieserver_message, ids)
+        return task_local_storage(() -> pack(message(ids)...), :makieserver_message, ids)
     catch
         foreach(id -> delete!(c.fns, id), ids)
         rethrow()
@@ -223,7 +225,7 @@ function run_callback(c::Connection, msg)
     try
         args = Any[decode(c, a) for a in msg[3]]
         val = Base.invokelatest(c.fns[msg[2]], args...)
-        return val, pack_message(ids -> (:ret, encode(c, val), ids), c)
+        return val, pack_message(ids -> ((:ret, ids), encode(c, val)), c)
     catch e
         return nothing, pack((:err, sprint(showerror, e, catch_backtrace())))
     end
@@ -272,17 +274,16 @@ function rpc(mod::Symbol, name::Symbol, args::Vector{Any}, kws::Vector{Pair{Symb
     return GC.@preserve args kws @lock c.lock begin
         released = Int[]
         released_obs = Int[]
-        registered = Int[]       # functions in the message
         delivered = false
         waiting = false
         try
             settle!(c)
             released = drain!(c.released)        # before encoding: no id below can be in it
             released_obs = drain!(c.released_obs)
-            call = pack_message(c, registered) do ids
+            call = pack_message(c) do ids
                 eargs = Any[encode(c, a) for a in args]
                 ekws = Pair{Symbol, Any}[k => encode(c, v) for (k, v) in kws]
-                (:call, mod, name, eargs, ekws, released, released_obs, ids)
+                (:call, ids, released, released_obs), (mod, name, eargs, ekws)
             end
             c.active += 1           # a reply is due only for a call that was sent
             waiting = true
@@ -300,8 +301,6 @@ function rpc(mod::Symbol, name::Symbol, args::Vector{Any}, kws::Vector{Pair{Symb
                 val = msg[1] === :ret ? decode(c, msg[2]) : nothing
                 foreach(id -> delete!(c.fns, id), msg[3])
                 msg[1] === :ret && return val
-                delivered = msg[1] !== :unreadable
-                delivered || foreach(id -> delete!(c.fns, id), registered)
                 throw(MakieServerError(string(mod, ".", name), msg[2]))
             end
         catch e

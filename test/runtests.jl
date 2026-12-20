@@ -1,6 +1,7 @@
 # Runs a private server. Two sessions are two connections of this process.
 using Aqua, Test
 import ColorTypes, Colors, GeometryBasics as GB, Serialization, StaticArraysCore
+using FileWatching.Pidfile: mkpidlock
 using Colors: @colorant_str        # must not clash with the name that GLMakie exports
 ENV["MAKIESERVER_SOCKET"] = tempname()
 using MakieServer.GLMakie
@@ -129,6 +130,23 @@ try
                 @test MS.socket_path() == joinpath(pwd(), "relative.sock")
             end
         end
+        @testset "one server per path" begin
+            path = tempname()
+            lock = mkpidlock(path * ".lock")        # another process is about to listen
+            late = @async MS.claim(path)
+            yield()
+            server = MS.listen_at(path)
+            close(lock)
+            @test fetch(late) === nothing
+            io = MS.try_connect(path)
+            @test io !== nothing
+            close(io)
+            close(server)
+            server = MS.claim(path)                 # nobody listens
+            @test server !== nothing
+            close(server)
+            MS.remove_path(path)
+        end
         @testset "handles have Makie's types" begin
             f, a, l = lines(1:3, 1:3)
             b = Button(f[2, 1])
@@ -149,6 +167,11 @@ try
             a.title = "four"
             @test n[] == 4
             k = Observable(1.0)
+            square = @lift($k * $k)
+            runs = Ref(0)
+            on(_ -> runs[] += 1, square)
+            k[] = 3.0
+            @test (square[], runs[]) == (9.0, 1)
             p = lines!(a, 1:3, @lift($k .* [1.0, 2.0, 3.0]))
             k[] = 2.0
             @test last(p[1][])[2] ≈ 6
@@ -179,6 +202,12 @@ try
             @test off(slider.value, see) && !off(slider.value, see)
             slider.value[] = 8
             @test seen == [5, 7]
+            local_first, third = Observable(100), Observable(0)
+            calls = Ref(0)
+            onany((_, _) -> calls[] += 1, local_first, slider.value)
+            map!(+, third, local_first, local_first, slider.value)
+            slider.value[] = 9
+            @test (calls[], third[]) == (1, 209)
         end
         @testset "the server changes an observable of the session" begin
             color = Observable{Any}(:red)
@@ -251,6 +280,34 @@ try
                 @test_throws TaskFailedException wait(call)
                 @test f.scene isa Scene
             end
+            # The next call reads the reply to the interrupted one, with the releases in it.
+            c, unused = MS.CONN[], Figure()
+            known = Set(keys(c.fns))
+            MS.putback!(c.released, [getfield(unused, :id)])
+            call = @async MS.rpc(:Base, :tuple, Any[Unreadable(), x -> x])
+            while c.active == 0
+                yield()
+            end
+            istaskdone(call) || schedule(call, InterruptException(); error = true)
+            @test_throws TaskFailedException wait(call)
+            @test f.scene isa Scene
+            @test issubset(keys(c.fns), known)
+            @test_throws "KeyError" unused.scene
+        end
+        @testset "unreadable messages in nested calls" begin
+            c = MS.CONN[]
+            function nested(_)
+                try
+                    MS.rpc(:Base, :tuple, Any[Unreadable()])
+                catch e
+                    return sprint(showerror, e)
+                end
+            end
+            results = MS.rpc(:Base, :map, Any[nested, (1, 2)])
+            @test all(contains("cannot read the arguments"), results)
+            @test_throws "cannot read the result" MS.rpc(:Base, :map, Any[_ -> Unreadable(), (1,)])
+            @test (c.active, c.unread) == (0, 0)
+            @test Figure() isa Figure
         end
         @testset "a failed call loses no release" begin
             c = MS.connection()
@@ -459,6 +516,7 @@ try
                 identity_call(o)                # the server decodes the value of `o` once only
                 @test_throws MS.MakieServerError identity_call(stale, x -> x)
                 @test_throws "cannot read the arguments" identity_call(Unreadable(), x -> x)
+                @test_throws "cannot read the result" MS.rpc(:Base, :map, Any[_ -> (x -> x, Unreadable()), (1,)])
             end
             @test eventually(() -> (GC.gc(); MS.rpc(:Base, :map, Any[gc, (true,)]); length(c.fns) < before + 10); tries = 10)
             @test a.xtickformat[]([1]) == ["t1"]        # a function in use stays

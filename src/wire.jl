@@ -140,11 +140,17 @@ else
     nameof(Base.moduleroot(parentmodule(T))) === :Dates
 end
 
-"Return the bytes of the message `msg`. Nothing is sent if its serialization fails."
-function pack(@nospecialize(msg))
+"""
+Return the bytes of a message with the given `parts`. Nothing is sent if their serialization fails.
+
+A session sends its calls, `(:call, ids, released, released_obs)` and `(mod, name, args, kws)`,
+and the results of its functions, `(:ret, ids)` and the value, in two parts. The server can
+always read the first, so it knows what the message is when the second has an unknown type.
+"""
+function pack(@nospecialize(parts...))
     buf = IOBuffer()
     write(buf, Int64(0))
-    serialize(buf, msg)
+    foreach(x -> serialize(buf, x), parts)
     n = position(buf)
     seekstart(buf)
     write(buf, Int64(n - 8))
@@ -155,9 +161,19 @@ end
 send_packed(io::IO, bytes::Vector{UInt8}) = (disable_sigint(() -> write(io, bytes)); nothing)
 send(io::IO, @nospecialize(msg)) = send_packed(io, pack(msg))
 
-function receive(io::IO)
+receive(io::IO) = receive_parts(io)[1]
+"Return the first part of a message and the buffer from which `read_body` reads the second."
+function receive_parts(io::IO)
     n = read(io, Int64)
-    return deserialize(IOBuffer(disable_sigint(() -> read(io, n))))
+    buf = IOBuffer(disable_sigint(() -> read(io, n)))
+    return deserialize(buf), buf
+end
+function read_body(buf::IOBuffer, what::String)
+    try
+        return deserialize(buf)
+    catch e
+        error("the server cannot read the $what: ", sprint(showerror, e))
+    end
 end
 
 "Ids of collected objects; finalizers add to it, so it never blocks."
